@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\app\labeler.py", line 20, in <module>
+    from ultralytics import YOLO
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\.venv\Lib\site-packages\ultralytics\__init__.py", line 13, in <module>
+    from ultralytics.utils import ASSETS, SETTINGS
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\.venv\Lib\site-packages\ultralytics\utils\__init__.py", line 26, in <module>
+    import torch
+ModuleNotFoundError: No module named 'torch'
+Traceback (most recent call last):
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\app\labeler.py", line 20, in <module>
+    from ultralytics import YOLO
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\.venv\Lib\site-packages\ultralytics\__init__.py", line 13, in <module>
+    from ultralytics.utils import ASSETS, SETTINGS
+  File "C:\Users\sephi\Documents\autopick\metin2_yolo\.venv\Lib\site-packages\ultralytics\utils\__init__.py", line 26, in <module>
+    import torch
+ModuleNotFoundError: No module named 'torch'

@@ -17,8 +17,13 @@ App unificada en `tkinter` para flujo YOLO de Metin2 (captura, etiquetado, split
 1. Ejecuta `01_install_deps.bat`
 2. Ejecuta `02_open_labeler.bat`
 
+`01_install_deps.bat` fuerza instalación de `PyTorch CUDA (cu128)`.
+Además, durante la instalación se predescarga `yolo26n.pt` para auto-etiquetado.
+`02_open_labeler.bat` abre la app sin consola. Si hay error de arranque, revisa `logs/labeler_startup.log`.
+
 ## Notas
 
 - La app crea automáticamente carpetas de trabajo (`data/`, `runs/`) al iniciar.
 - Guarda estado en `app_settings.json` (ignorado en Git).
 - Si necesitas privilegios elevados para captura/click sobre el juego, ejecuta el `.bat` como administrador.
+- Para que el instalador termine correctamente necesitas GPU NVIDIA compatible y driver actualizado.

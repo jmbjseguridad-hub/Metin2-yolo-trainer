@@ -40,7 +40,15 @@ GAME_PROCESS_KEYWORDS = (
 VK_ALT = 0x12
 VK_LALT = 0xA4
 VK_RALT = 0xA5
+VK_SHIFT = 0x10
+VK_LSHIFT = 0xA0
+VK_RSHIFT = 0xA1
+VK_CONTROL = 0x11
+VK_LCONTROL = 0xA2
+VK_RCONTROL = 0xA3
+VK_SPACE = 0x20
 SW_RESTORE = 9
+CREATE_NO_WINDOW = 0x08000000
 
 
 class RECT(ctypes.Structure):
@@ -52,12 +60,86 @@ class RECT(ctypes.Structure):
     ]
 
 
+class SimpleTooltip:
+    def __init__(self, widget, text: str, delay_ms: int = 450):
+        self.widget = widget
+        self.text = text
+        self.delay_ms = delay_ms
+        self.tip_window = None
+        self.after_id = None
+
+        self.widget.bind("<Enter>", self._on_enter, add="+")
+        self.widget.bind("<Leave>", self._on_leave, add="+")
+        self.widget.bind("<ButtonPress>", self._on_leave, add="+")
+        self.widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_enter(self, _event=None):
+        self._schedule_show()
+
+    def _on_leave(self, _event=None):
+        self._cancel_show()
+        self._hide()
+
+    def _on_destroy(self, _event=None):
+        self._cancel_show()
+        self._hide()
+
+    def _schedule_show(self):
+        self._cancel_show()
+        self.after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _cancel_show(self):
+        if self.after_id is not None:
+            try:
+                self.widget.after_cancel(self.after_id)
+            except Exception:
+                pass
+            self.after_id = None
+
+    def _show(self):
+        if self.tip_window is not None:
+            return
+        try:
+            x, y = self.widget.winfo_pointerxy()
+        except Exception:
+            x, y = 100, 100
+
+        tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry(f"+{x + 14}+{y + 14}")
+        tw.configure(bg="#10151f")
+        label = tk.Label(
+            tw,
+            text=self.text,
+            justify=tk.LEFT,
+            bg="#10151f",
+            fg="#e8edf7",
+            relief=tk.SOLID,
+            bd=1,
+            padx=8,
+            pady=5,
+            font=("Segoe UI", 9),
+            wraplength=360,
+        )
+        label.pack()
+        self.tip_window = tw
+
+    def _hide(self):
+        if self.tip_window is not None:
+            try:
+                self.tip_window.destroy()
+            except Exception:
+                pass
+            self.tip_window = None
+
+
 class YoloLabelerApp:
     def __init__(self, root: tk.Tk, project_root: Path):
         self.root = root
         self.project_root = project_root
         self.settings_file = project_root / "app_settings.json"
         self.settings = self._load_app_settings()
+        self.tooltips: list[SimpleTooltip] = []
         self.base_tk_scaling = 1.0
         self.base_dpi = 96
         self.last_applied_scaling = 0.0
@@ -272,6 +354,17 @@ class YoloLabelerApp:
         self._apply_monitor_scaling()
         self.root.after(1200, self._scaling_guard_tick)
 
+    def _add_tooltip(self, widget, text: str):
+        if widget is None:
+            return
+        value = str(text or "").strip()
+        if not value:
+            return
+        try:
+            self.tooltips.append(SimpleTooltip(widget, value))
+        except Exception:
+            pass
+
     def _build_ui(self):
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 8))
@@ -299,12 +392,29 @@ class YoloLabelerApp:
         self.info_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.info_var, style="Title.TLabel").pack(side=tk.LEFT)
 
-        ttk.Button(header, text="Guardar (Ctrl+S)", command=self.save_current_labels, style="Accent.TButton").pack(side=tk.RIGHT, padx=4)
-        ttk.Button(header, text="Siguiente (N)", command=self.next_image).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(header, text="Anterior (P)", command=self.prev_image).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(header, text="Split copy", command=lambda: self.run_split_process(move=False)).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(header, text="Split move", command=lambda: self.run_split_process(move=True)).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(header, text="Recargar", command=self.reload_images).pack(side=tk.RIGHT, padx=4)
+        btn_save = ttk.Button(header, text="Guardar (Ctrl+S)", command=self.save_current_labels, style="Accent.TButton")
+        btn_save.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_save, "Guarda el archivo de etiquetas YOLO de la imagen actual.")
+
+        btn_next = ttk.Button(header, text="Siguiente (N)", command=self.next_image)
+        btn_next.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_next, "Guarda y abre la siguiente imagen.")
+
+        btn_prev = ttk.Button(header, text="Anterior (P)", command=self.prev_image)
+        btn_prev.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_prev, "Guarda y vuelve a la imagen anterior.")
+
+        btn_split_copy = ttk.Button(header, text="Split copy", command=lambda: self.run_split_process(move=False))
+        btn_split_copy.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_split_copy, "Genera train/val copiando imágenes y etiquetas desde raw.")
+
+        btn_split_move = ttk.Button(header, text="Split move", command=lambda: self.run_split_process(move=True))
+        btn_split_move.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_split_move, "Genera train/val moviendo (no copiando) los archivos desde raw.")
+
+        btn_reload = ttk.Button(header, text="Recargar", command=self.reload_images)
+        btn_reload.pack(side=tk.RIGHT, padx=4)
+        self._add_tooltip(btn_reload, "Recarga la lista de imágenes desde la carpeta actual.")
 
         body = ttk.Frame(main_parent, padding=(2, 4, 2, 2))
         body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
@@ -331,18 +441,42 @@ class YoloLabelerApp:
         self.class_combo = ttk.Combobox(class_frame, state="readonly", textvariable=self.class_choice_var, values=self.classes)
         self.class_combo.pack(fill=tk.X)
         self.class_combo.bind("<<ComboboxSelected>>", self.on_current_class_changed)
+        self._add_tooltip(self.class_combo, "Clase activa para nuevas cajas y auto-etiquetado.")
 
         nav_frame = ttk.LabelFrame(side, text="Acciones", style="Panel.TLabelframe")
         nav_frame.pack(fill=tk.X, pady=(0, 8))
 
-        ttk.Button(nav_frame, text="Elegir carpeta imágenes", command=self.pick_images_folder).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Abrir carpeta imágenes", command=self.open_images_folder).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Auto clase actual (A)", command=self.auto_label_current_class).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Auto PERSONA -> clase actual (D)", command=self.auto_label_person_to_current_class).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Borrar imagen actual", command=self.delete_current_image).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Borrar última (X)", command=self.delete_last_box).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Borrar seleccionada", command=self.delete_selected_box).pack(fill=tk.X, pady=3)
-        ttk.Button(nav_frame, text="Limpiar cajas", command=self.clear_boxes).pack(fill=tk.X, pady=3)
+        btn_pick_folder = ttk.Button(nav_frame, text="Elegir carpeta imágenes", command=self.pick_images_folder)
+        btn_pick_folder.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_pick_folder, "Selecciona la carpeta de imágenes a etiquetar.")
+
+        btn_open_folder = ttk.Button(nav_frame, text="Abrir carpeta imágenes", command=self.open_images_folder)
+        btn_open_folder.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_open_folder, "Abre en el explorador la carpeta actual de imágenes.")
+
+        btn_auto_cls = ttk.Button(nav_frame, text="Auto clase actual (A)", command=self.auto_label_current_class)
+        btn_auto_cls.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_auto_cls, "Detecta la clase actual con YOLO y añade cajas no duplicadas.")
+
+        btn_auto_person = ttk.Button(nav_frame, text="Auto PERSONA -> clase actual (D)", command=self.auto_label_person_to_current_class)
+        btn_auto_person.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_auto_person, "Detecta 'person/persona' y la convierte a la clase actualmente seleccionada.")
+
+        btn_delete_img = ttk.Button(nav_frame, text="Borrar imagen actual", command=self.delete_current_image)
+        btn_delete_img.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_delete_img, "Elimina la imagen actual y su archivo de etiquetas asociado.")
+
+        btn_delete_last = ttk.Button(nav_frame, text="Borrar última (X)", command=self.delete_last_box)
+        btn_delete_last.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_delete_last, "Borra la última caja creada en la imagen actual.")
+
+        btn_delete_selected = ttk.Button(nav_frame, text="Borrar seleccionada", command=self.delete_selected_box)
+        btn_delete_selected.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_delete_selected, "Borra la caja seleccionada actualmente.")
+
+        btn_clear = ttk.Button(nav_frame, text="Limpiar cajas", command=self.clear_boxes)
+        btn_clear.pack(fill=tk.X, pady=3)
+        self._add_tooltip(btn_clear, "Elimina todas las cajas de la imagen actual (con confirmación).")
 
         edit_frame = ttk.LabelFrame(side, text="Editar Caja Seleccionada", style="Panel.TLabelframe")
         edit_frame.pack(fill=tk.X, pady=(0, 8))
@@ -355,7 +489,10 @@ class YoloLabelerApp:
             values=self.classes,
         )
         self.selected_box_class_combo.pack(fill=tk.X)
-        ttk.Button(edit_frame, text="Aplicar clase a seleccionada", command=self.apply_class_to_selected).pack(fill=tk.X, pady=(6, 0))
+        self._add_tooltip(self.selected_box_class_combo, "Selecciona la clase que quieres aplicar a la caja seleccionada.")
+        btn_apply_selected_class = ttk.Button(edit_frame, text="Aplicar clase a seleccionada", command=self.apply_class_to_selected)
+        btn_apply_selected_class.pack(fill=tk.X, pady=(6, 0))
+        self._add_tooltip(btn_apply_selected_class, "Aplica la clase elegida a la caja seleccionada.")
 
         auto_frame = ttk.LabelFrame(side, text="Auto Etiquetado", style="Panel.TLabelframe")
         auto_frame.pack(fill=tk.X, pady=(0, 8))
@@ -363,10 +500,18 @@ class YoloLabelerApp:
         self.auto_model_var = tk.StringVar(value=str(self.settings.get("auto_model", self._find_default_auto_model())))
         self.auto_conf_var = tk.StringVar(value=str(self.settings.get("auto_conf", "0.30")))
         ttk.Label(auto_frame, text="Modelo YOLO").pack(anchor=tk.W)
-        ttk.Entry(auto_frame, textvariable=self.auto_model_var).pack(fill=tk.X, pady=(0, 4))
-        ttk.Button(auto_frame, text="Buscar modelo...", command=self.pick_auto_model).pack(fill=tk.X, pady=(0, 4))
+        self.auto_model_entry = ttk.Entry(auto_frame, textvariable=self.auto_model_var)
+        self.auto_model_entry.pack(fill=tk.X, pady=(0, 4))
+        self._add_tooltip(self.auto_model_entry, "Ruta local o nombre de modelo (ej: yolo26n.pt) para auto-etiquetado.")
+
+        self.auto_model_browse_btn = ttk.Button(auto_frame, text="Buscar modelo...", command=self.pick_auto_model)
+        self.auto_model_browse_btn.pack(fill=tk.X, pady=(0, 4))
+        self._add_tooltip(self.auto_model_browse_btn, "Selecciona un archivo de pesos .pt para auto-etiquetar.")
+
         ttk.Label(auto_frame, text="Confianza").pack(anchor=tk.W)
-        ttk.Entry(auto_frame, textvariable=self.auto_conf_var).pack(fill=tk.X)
+        self.auto_conf_entry = ttk.Entry(auto_frame, textvariable=self.auto_conf_var)
+        self.auto_conf_entry.pack(fill=tk.X)
+        self._add_tooltip(self.auto_conf_entry, "Umbral de confianza para auto-etiquetado (0.01 - 0.99).")
 
         boxes_frame = ttk.LabelFrame(side, text="Cajas de la imagen", style="Panel.TLabelframe")
         boxes_frame.pack(fill=tk.BOTH, expand=True)
@@ -384,6 +529,7 @@ class YoloLabelerApp:
         )
         self.boxes_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.boxes_list.bind("<<ListboxSelect>>", self.on_listbox_select)
+        self._add_tooltip(self.boxes_list, "Listado de cajas de la imagen. Selecciona una para editar o borrar.")
         scrollbar = ttk.Scrollbar(boxes_frame, orient=tk.VERTICAL, command=self.boxes_list.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.boxes_list.configure(yscrollcommand=scrollbar.set)
@@ -397,21 +543,21 @@ class YoloLabelerApp:
 
         self._set_canvas_event_bindings(active=False)
 
-        self.root.bind("<Control-s>", lambda _e: self._run_if_labeler(self.save_current_labels))
-        self.root.bind("<Control-S>", lambda _e: self._run_if_labeler(self.save_current_labels))
-        self.root.bind("<KeyPress-n>", lambda _e: self._run_if_labeler(self.next_image))
-        self.root.bind("<KeyPress-p>", lambda _e: self._run_if_labeler(self.prev_image))
-        self.root.bind("<KeyPress-x>", lambda _e: self._run_if_labeler(self.delete_last_box))
-        self.root.bind("<KeyPress-a>", lambda _e: self._run_if_labeler(self.auto_label_current_class))
-        self.root.bind("<KeyPress-d>", lambda _e: self._run_if_labeler(self.auto_label_person_to_current_class))
-        self.root.bind("<KeyPress-c>", lambda _e: self._run_if_labeler(self.next_class))
-        self.root.bind("<Delete>", lambda _e: self._run_if_labeler(self.delete_selected_box))
-        self.root.bind("<Control-z>", lambda _e: self._run_if_labeler(self.undo))
-        self.root.bind("<Control-Z>", lambda _e: self._run_if_labeler(self.redo))
-        self.root.bind("<Control-Shift-z>", lambda _e: self._run_if_labeler(self.redo))
+        self.root.bind_all("<Control-s>", lambda _e: self._run_if_labeler(self.save_current_labels))
+        self.root.bind_all("<Control-S>", lambda _e: self._run_if_labeler(self.save_current_labels))
+        self.root.bind_all("<KeyPress-n>", lambda _e: self._run_if_labeler(self.next_image))
+        self.root.bind_all("<KeyPress-p>", lambda _e: self._run_if_labeler(self.prev_image))
+        self.root.bind_all("<KeyPress-x>", lambda _e: self._run_if_labeler(self.delete_last_box))
+        self.root.bind_all("<KeyPress-a>", lambda _e: self._run_if_labeler(self.auto_label_current_class))
+        self.root.bind_all("<KeyPress-d>", lambda _e: self._run_if_labeler(self.auto_label_person_to_current_class))
+        self.root.bind_all("<KeyPress-c>", lambda _e: self._run_if_labeler(self.next_class))
+        self.root.bind_all("<Delete>", lambda _e: self._run_if_labeler(self.delete_selected_box))
+        self.root.bind_all("<Control-z>", lambda _e: self._run_if_labeler(self.undo))
+        self.root.bind_all("<Control-Z>", lambda _e: self._run_if_labeler(self.redo))
+        self.root.bind_all("<Control-Shift-z>", lambda _e: self._run_if_labeler(self.redo))
 
         for i in range(10):
-            self.root.bind(str(i), lambda _e, idx=i: self._run_if_labeler(lambda: self.set_class(idx)))
+            self.root.bind_all(str(i), lambda _e, idx=i: self._run_if_labeler(lambda: self.set_class(idx)))
 
         self._build_capture_tab()
         self._build_train_tab()
@@ -502,7 +648,10 @@ class YoloLabelerApp:
         ).grid(row=row, column=0, sticky="w", pady=(0, 4))
         combo = ttk.Combobox(parent, state="readonly")
         combo.grid(row=row, column=1, sticky="ew", pady=(0, 4))
-        ttk.Button(parent, text="Refrescar", command=self._refresh_process_choices).grid(row=row, column=2, padx=(6, 0), pady=(0, 4))
+        self._add_tooltip(combo, "Proceso del juego del que se capturará/visualizará la ventana.")
+        refresh_btn = ttk.Button(parent, text="Refrescar", command=self._refresh_process_choices)
+        refresh_btn.grid(row=row, column=2, padx=(6, 0), pady=(0, 4))
+        self._add_tooltip(refresh_btn, "Actualiza la lista de procesos detectados.")
         return combo
 
     def _build_capture_tab(self):
@@ -514,20 +663,37 @@ class YoloLabelerApp:
 
         tk.Label(frame, text="Salida raw", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
         self.capture_output_var = tk.StringVar(value=str(self.settings.get("capture_output", self.project_root / "data" / "images" / "raw")))
-        ttk.Entry(frame, textvariable=self.capture_output_var).grid(row=1, column=1, sticky="ew", pady=4)
-        ttk.Button(frame, text="Buscar...", command=self.pick_capture_output_folder).grid(row=1, column=2, padx=(6, 0), pady=4)
+        self.capture_output_entry = ttk.Entry(frame, textvariable=self.capture_output_var)
+        self.capture_output_entry.grid(row=1, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.capture_output_entry, "Carpeta donde se guardan las capturas en bruto.")
+        self.capture_output_btn = ttk.Button(frame, text="Buscar...", command=self.pick_capture_output_folder)
+        self.capture_output_btn.grid(row=1, column=2, padx=(6, 0), pady=4)
+        self._add_tooltip(self.capture_output_btn, "Selecciona la carpeta de salida para las capturas.")
 
         tk.Label(frame, text="Resize W/H", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
         row_resize = ttk.Frame(frame)
         row_resize.grid(row=2, column=1, sticky="w", pady=4)
         self.capture_w_var = tk.StringVar(value=str(self.settings.get("capture_w", "1280")))
         self.capture_h_var = tk.StringVar(value=str(self.settings.get("capture_h", "720")))
-        ttk.Entry(row_resize, width=8, textvariable=self.capture_w_var).pack(side=tk.LEFT)
+        self.capture_w_entry = ttk.Entry(row_resize, width=8, textvariable=self.capture_w_var)
+        self.capture_w_entry.pack(side=tk.LEFT)
         ttk.Label(row_resize, text=" x ").pack(side=tk.LEFT)
-        ttk.Entry(row_resize, width=8, textvariable=self.capture_h_var).pack(side=tk.LEFT)
+        self.capture_h_entry = ttk.Entry(row_resize, width=8, textvariable=self.capture_h_var)
+        self.capture_h_entry.pack(side=tk.LEFT)
+        self._add_tooltip(self.capture_w_entry, "Ancho de salida de cada captura en píxeles.")
+        self._add_tooltip(self.capture_h_entry, "Alto de salida de cada captura en píxeles.")
+
+        tk.Label(frame, text="Tecla captura", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
+        capture_key_default = str(self.settings.get("capture_key", "Shift")).strip().title()
+        if capture_key_default not in {"Shift", "Alt", "Ctrl", "Space"}:
+            capture_key_default = "Shift"
+        self.capture_key_var = tk.StringVar(value=capture_key_default)
+        self.capture_key_combo = ttk.Combobox(frame, state="readonly", textvariable=self.capture_key_var, values=["Shift", "Alt", "Ctrl", "Space"])
+        self.capture_key_combo.grid(row=3, column=1, sticky="w", pady=4)
+        self._add_tooltip(self.capture_key_combo, "Tecla que dispara una captura manual durante el modo capturando.")
 
         row_btn = ttk.Frame(frame)
-        row_btn.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 6))
+        row_btn.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 6))
         self.capture_toggle_btn = tk.Button(
             row_btn,
             text="INICIAR",
@@ -542,14 +708,15 @@ class YoloLabelerApp:
             font=("Segoe UI", 9, "bold"),
         )
         self.capture_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._add_tooltip(self.capture_toggle_btn, "Inicia o detiene la captura. Se guarda 1 imagen por pulsación de la tecla elegida.")
 
         self.capture_status_var = tk.StringVar(value="Idle")
-        ttk.Label(frame, textvariable=self.capture_status_var).grid(row=4, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, textvariable=self.capture_status_var).grid(row=5, column=0, columnspan=3, sticky="w")
 
         self.capture_log = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", height=28, wrap=tk.NONE)
-        self.capture_log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.capture_log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self.capture_log.configure(state="disabled")
-        frame.rowconfigure(5, weight=1)
+        frame.rowconfigure(6, weight=1)
 
     def _build_train_tab(self):
         frame = self.tab_train
@@ -559,46 +726,113 @@ class YoloLabelerApp:
 
         tk.Label(frame, text="Modelo", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w")
         self.train_model_var = tk.StringVar(value=str(self.settings.get("train_model", "yolo26n.pt")))
-        ttk.Entry(frame, textvariable=self.train_model_var).grid(row=0, column=1, sticky="ew", pady=4)
+        self.train_model_entry = ttk.Entry(frame, textvariable=self.train_model_var)
+        self.train_model_entry.grid(row=0, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_model_entry, "Modelo base YOLO (.pt) para comenzar el entrenamiento.")
 
         tk.Label(frame, text="Epochs", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
         self.train_epochs_var = tk.StringVar(value=str(self.settings.get("train_epochs", "80")))
-        ttk.Entry(frame, textvariable=self.train_epochs_var).grid(row=1, column=1, sticky="ew", pady=4)
+        self.train_epochs_entry = ttk.Entry(frame, textvariable=self.train_epochs_var)
+        self.train_epochs_entry.grid(row=1, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_epochs_entry, "Número de épocas de entrenamiento.")
 
         tk.Label(frame, text="Imgsz", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
         self.train_imgsz_var = tk.StringVar(value=str(self.settings.get("train_imgsz", "1280")))
-        ttk.Entry(frame, textvariable=self.train_imgsz_var).grid(row=2, column=1, sticky="ew", pady=4)
+        self.train_imgsz_entry = ttk.Entry(frame, textvariable=self.train_imgsz_var)
+        self.train_imgsz_entry.grid(row=2, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_imgsz_entry, "Tamaño de imagen usado por YOLO durante entrenamiento.")
 
         tk.Label(frame, text="Batch", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
         self.train_batch_var = tk.StringVar(value=str(self.settings.get("train_batch", "-1")))
-        ttk.Entry(frame, textvariable=self.train_batch_var).grid(row=3, column=1, sticky="ew", pady=4)
+        self.train_batch_entry = ttk.Entry(frame, textvariable=self.train_batch_var)
+        self.train_batch_entry.grid(row=3, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_batch_entry, "Batch size. Usa -1 para ajuste automático de Ultralytics.")
 
         tk.Label(frame, text="Project", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=4, column=0, sticky="w")
         self.train_project_var = tk.StringVar(value=str(self.settings.get("train_project", "runs")))
-        ttk.Entry(frame, textvariable=self.train_project_var).grid(row=4, column=1, sticky="ew", pady=4)
+        self.train_project_entry = ttk.Entry(frame, textvariable=self.train_project_var)
+        self.train_project_entry.grid(row=4, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_project_entry, "Carpeta base donde se guardarán los resultados de entrenamiento.")
 
         tk.Label(frame, text="Nombre run", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=5, column=0, sticky="w")
         self.train_name_var = tk.StringVar(value=str(self.settings.get("train_name", "metin2_veta_mineral")))
-        ttk.Entry(frame, textvariable=self.train_name_var).grid(row=5, column=1, sticky="ew", pady=4)
+        self.train_name_entry = ttk.Entry(frame, textvariable=self.train_name_var)
+        self.train_name_entry.grid(row=5, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.train_name_entry, "Nombre de la ejecución (subcarpeta dentro de Project).")
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
-        ttk.Button(row_btn, text="Iniciar entrenamiento", command=self.start_train_process).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_btn, text="Parar", command=lambda: self.stop_job("train")).pack(side=tk.LEFT)
+        self.train_start_btn = ttk.Button(row_btn, text="Iniciar entrenamiento", command=self.start_train_process)
+        self.train_start_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._add_tooltip(self.train_start_btn, "Lanza el entrenamiento YOLO con los parámetros actuales.")
+
+        self.train_stop_btn = ttk.Button(row_btn, text="Parar", command=lambda: self.stop_job("train"))
+        self.train_stop_btn.pack(side=tk.LEFT)
+        self._add_tooltip(self.train_stop_btn, "Detiene el proceso de entrenamiento activo.")
 
         self.train_progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
         self.train_progress.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        self._add_tooltip(self.train_progress, "Progreso estimado de épocas detectado desde el log de entrenamiento.")
 
         self.train_status_var = tk.StringVar(value="Idle")
         self.vram_var = tk.StringVar(value="VRAM: n/a")
         ttk.Label(frame, textvariable=self.train_status_var).grid(row=8, column=0, columnspan=2, sticky="w")
         ttk.Label(frame, textvariable=self.vram_var).grid(row=8, column=2, sticky="e")
 
+        self.cuda_status_var = tk.StringVar(value="CUDA: comprobando...")
+        self.cuda_status_label = tk.Label(
+            frame,
+            textvariable=self.cuda_status_var,
+            bg="#0f1115",
+            fg="#ffb347",
+            anchor="w",
+            bd=0,
+            highlightthickness=0,
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.cuda_status_label.grid(row=9, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
         self.train_log = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", height=22, wrap=tk.NONE)
-        self.train_log.grid(row=9, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.train_log.grid(row=10, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self.train_log.configure(state="disabled")
-        frame.rowconfigure(9, weight=1)
+        frame.rowconfigure(10, weight=1)
+        self.root.after(300, self._refresh_cuda_status)
         self.root.after(2000, self._refresh_vram)
+
+    def _refresh_cuda_status(self):
+        def _worker():
+            text = "CUDA no disponible: entrenamiento en CPU"
+            color = "#ff6b6b"
+            try:
+                import torch
+
+                if bool(torch.cuda.is_available()):
+                    try:
+                        count = int(torch.cuda.device_count())
+                    except Exception:
+                        count = 0
+                    if count > 0:
+                        try:
+                            gpu_name = str(torch.cuda.get_device_name(0))
+                        except Exception:
+                            gpu_name = "GPU"
+                        text = f"CUDA disponible: {gpu_name}"
+                    else:
+                        text = "CUDA disponible"
+                    color = "#31d67b"
+            except Exception:
+                pass
+
+            def _apply():
+                self.cuda_status_var.set(text)
+                try:
+                    self.cuda_status_label.configure(fg=color)
+                except Exception:
+                    pass
+
+            self.root.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _build_live_tab(self):
         frame = self.tab_live
@@ -609,27 +843,39 @@ class YoloLabelerApp:
 
         tk.Label(frame, text="Modo", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
         self.live_mode_var = tk.StringVar(value=str(self.settings.get("live_mode", "Detect")))
-        ttk.Combobox(frame, state="readonly", textvariable=self.live_mode_var, values=["Detect", "Click"]).grid(row=1, column=1, sticky="ew", pady=4)
+        self.live_mode_combo = ttk.Combobox(frame, state="readonly", textvariable=self.live_mode_var, values=["Detect", "Click"])
+        self.live_mode_combo.grid(row=1, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.live_mode_combo, "Detect: solo visualiza detecciones. Click: modo con objetivo para click automático.")
 
         tk.Label(frame, text="Pesos", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
         self.live_weights_var = tk.StringVar(value=str(self.settings.get("live_weights", self.project_root / "runs" / "metin2_veta_mineral" / "weights" / "best.pt")))
-        ttk.Entry(frame, textvariable=self.live_weights_var).grid(row=2, column=1, sticky="ew", pady=4)
-        ttk.Button(frame, text="Buscar...", command=self.pick_live_weights_file).grid(row=2, column=2, padx=(6, 0), pady=4)
+        self.live_weights_entry = ttk.Entry(frame, textvariable=self.live_weights_var)
+        self.live_weights_entry.grid(row=2, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.live_weights_entry, "Ruta del modelo .pt que se usará en visualización en vivo.")
+        self.live_weights_btn = ttk.Button(frame, text="Buscar...", command=self.pick_live_weights_file)
+        self.live_weights_btn.grid(row=2, column=2, padx=(6, 0), pady=4)
+        self._add_tooltip(self.live_weights_btn, "Selecciona archivo de pesos para visualización live.")
 
         tk.Label(frame, text="Conf", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
         self.live_conf_var = tk.StringVar(value=str(self.settings.get("live_conf", "0.30")))
-        ttk.Entry(frame, textvariable=self.live_conf_var).grid(row=3, column=1, sticky="ew", pady=4)
+        self.live_conf_entry = ttk.Entry(frame, textvariable=self.live_conf_var)
+        self.live_conf_entry.grid(row=3, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.live_conf_entry, "Umbral de confianza de detección aplicado en tiempo real.")
 
         tk.Label(frame, text="FPS", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=4, column=0, sticky="w")
         self.live_fps_var = tk.StringVar(value=str(self.settings.get("live_fps", "12")))
-        ttk.Entry(frame, textvariable=self.live_fps_var).grid(row=4, column=1, sticky="ew", pady=4)
+        self.live_fps_entry = ttk.Entry(frame, textvariable=self.live_fps_var)
+        self.live_fps_entry.grid(row=4, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.live_fps_entry, "FPS objetivo del loop de visualización en vivo.")
         self.live_conf_var.trace_add("write", lambda *_args: self._update_live_runtime_params())
         self.live_fps_var.trace_add("write", lambda *_args: self._update_live_runtime_params())
         self._update_live_runtime_params()
 
         tk.Label(frame, text="Target label (click)", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=5, column=0, sticky="w")
         self.live_target_var = tk.StringVar(value=str(self.settings.get("live_target", "veta_mineral")))
-        ttk.Entry(frame, textvariable=self.live_target_var).grid(row=5, column=1, sticky="ew", pady=4)
+        self.live_target_entry = ttk.Entry(frame, textvariable=self.live_target_var)
+        self.live_target_entry.grid(row=5, column=1, sticky="ew", pady=4)
+        self._add_tooltip(self.live_target_entry, "Etiqueta objetivo usada en modo Click.")
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
@@ -647,6 +893,7 @@ class YoloLabelerApp:
             font=("Segoe UI", 9, "bold"),
         )
         self.live_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._add_tooltip(self.live_toggle_btn, "Inicia o detiene la visualización live embebida.")
 
         self.live_status_var = tk.StringVar(value="Idle")
         ttk.Label(frame, textvariable=self.live_status_var).grid(row=7, column=0, columnspan=3, sticky="w")
@@ -660,6 +907,7 @@ class YoloLabelerApp:
             justify=tk.CENTER,
         )
         self.live_preview_label.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self._add_tooltip(self.live_preview_label, "Vista previa de detecciones sobre la ventana/proceso seleccionado.")
         frame.rowconfigure(8, weight=1)
 
     def _build_settings_tab(self):
@@ -682,11 +930,17 @@ class YoloLabelerApp:
         self.classes_text = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", wrap=tk.NONE, height=16)
         self.classes_text.grid(row=1, column=0, sticky="nsew")
         self.classes_text.insert("1.0", "\n".join(self.classes) + "\n")
+        self._add_tooltip(self.classes_text, "Define una etiqueta por línea. Se guarda en classes.txt.")
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=2, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(row_btn, text="Guardar etiquetas", command=self.save_classes_from_editor).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_btn, text="Guardar ajustes", command=self.save_app_settings).pack(side=tk.LEFT)
+        self.save_classes_btn = ttk.Button(row_btn, text="Guardar etiquetas", command=self.save_classes_from_editor)
+        self.save_classes_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._add_tooltip(self.save_classes_btn, "Guarda etiquetas en classes.txt y actualiza los selectores de clases.")
+
+        self.save_settings_btn = ttk.Button(row_btn, text="Guardar ajustes", command=self.save_app_settings)
+        self.save_settings_btn.pack(side=tk.LEFT)
+        self._add_tooltip(self.save_settings_btn, "Guarda todos los parámetros actuales de la app en app_settings.json.")
 
     def _refresh_process_choices(self):
         choices = {}
@@ -890,10 +1144,19 @@ class YoloLabelerApp:
         except Exception:
             return False
 
-    def _is_alt_down(self) -> bool:
+    def _is_capture_key_down(self) -> bool:
         try:
             user32 = ctypes.windll.user32
-            return bool(user32.GetAsyncKeyState(VK_ALT) & 0x8000) or bool(user32.GetAsyncKeyState(VK_LALT) & 0x8000) or bool(user32.GetAsyncKeyState(VK_RALT) & 0x8000)
+            key_name = self.capture_key_var.get().strip() if hasattr(self, "capture_key_var") else "Shift"
+            if key_name == "Alt":
+                keys = [VK_ALT, VK_LALT, VK_RALT]
+            elif key_name == "Ctrl":
+                keys = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL]
+            elif key_name == "Space":
+                keys = [VK_SPACE]
+            else:
+                keys = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT]
+            return any(bool(user32.GetAsyncKeyState(vk) & 0x8000) for vk in keys)
         except Exception:
             return False
 
@@ -974,12 +1237,13 @@ class YoloLabelerApp:
 
         self.capture_stop_event.clear()
         self.capture_running = True
-        self.capture_status_var.set("Capturando (ALT)...")
+        trigger_name = self.capture_key_var.get().strip() if hasattr(self, "capture_key_var") else "Shift"
+        self.capture_status_var.set(f"Capturando ({trigger_name})...")
         self._set_capture_button_state(True)
 
         def _worker():
             saved = 0
-            alt_was_down = False
+            key_was_down = False
             next_allowed_at = 0.0
             try:
                 with mss.mss() as sct:
@@ -1001,8 +1265,8 @@ class YoloLabelerApp:
                             target = monitors[1] if len(monitors) > 1 else monitors[0]
 
                         now = time.time()
-                        alt_down = self._is_alt_down()
-                        if alt_down and (not alt_was_down) and now >= next_allowed_at:
+                        key_down = self._is_capture_key_down()
+                        if key_down and (not key_was_down) and now >= next_allowed_at:
                             shot = sct.grab(target)
                             image = Image.frombytes("RGB", shot.size, shot.rgb)
                             if w > 0 and h > 0:
@@ -1015,7 +1279,7 @@ class YoloLabelerApp:
                             next_allowed_at = now + 0.18
                             self._log_async(self.capture_log, f"[CAPTURE] +1 -> {out_path.name}\n")
 
-                        alt_was_down = alt_down
+                        key_was_down = key_down
                         time.sleep(0.01)
             except Exception as exc:
                 self.root.after(0, lambda: messagebox.showerror("Captura", f"Error en captura:\n{exc}"))
@@ -1045,6 +1309,9 @@ class YoloLabelerApp:
             messagebox.showerror("Entrenamiento", f"Parámetros inválidos: {exc}")
             return
 
+        if not self._ensure_train_dataset_ready():
+            return
+
         self.train_progress["value"] = 0
         cmd = [
             sys.executable,
@@ -1065,6 +1332,71 @@ class YoloLabelerApp:
             self.train_name_var.get().strip() or "metin2_veta_mineral",
         ]
         self._start_job("train", cmd, self.train_log, self.train_status_var, on_line=self._parse_train_line)
+
+    def _count_images_in_folder(self, folder: Path) -> int:
+        try:
+            if not folder.exists():
+                return 0
+            return sum(1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+        except Exception:
+            return 0
+
+    def _ensure_train_dataset_ready(self) -> bool:
+        images_train = self.project_root / "data" / "images" / "train"
+        images_val = self.project_root / "data" / "images" / "val"
+        images_raw = self.project_root / "data" / "images" / "raw"
+        labels_raw = self.project_root / "data" / "labels" / "raw"
+
+        train_count = self._count_images_in_folder(images_train)
+        val_count = self._count_images_in_folder(images_val)
+        if train_count > 0 and val_count > 0:
+            return True
+
+        raw_count = self._count_images_in_folder(images_raw)
+        try:
+            label_count = sum(1 for p in labels_raw.iterdir() if p.is_file() and p.suffix.lower() == ".txt")
+        except Exception:
+            label_count = 0
+
+        if raw_count <= 0 or label_count <= 0:
+            messagebox.showerror(
+                "Entrenamiento",
+                "No hay dataset listo para entrenar.\nEtiqueta imágenes en la pestaña Etiquetado y vuelve a intentarlo.",
+            )
+            return False
+
+        self._append_log(self.train_log, "\n[TRAIN] train/val vacío. Ejecutando split automático...\n")
+        cmd = [sys.executable, "scripts/split_dataset.py", "--root", "."]
+        run_kwargs = {
+            "cwd": str(self.project_root),
+            "capture_output": True,
+            "text": True,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = CREATE_NO_WINDOW
+
+        try:
+            proc = subprocess.run(cmd, **run_kwargs)
+        except Exception as exc:
+            messagebox.showerror("Entrenamiento", f"No se pudo ejecutar split automático:\n{exc}")
+            return False
+
+        output = (proc.stdout or "") + (proc.stderr or "")
+        if output.strip():
+            self._append_log(self.train_log, output + ("\n" if not output.endswith("\n") else ""))
+
+        if proc.returncode != 0:
+            messagebox.showerror("Entrenamiento", "Falló el split automático. Revisa el log de entrenamiento.")
+            return False
+
+        train_count = self._count_images_in_folder(images_train)
+        val_count = self._count_images_in_folder(images_val)
+        if train_count <= 0 or val_count <= 0:
+            messagebox.showerror("Entrenamiento", "El split automático no generó train/val válidos.")
+            return False
+
+        self._append_log(self.train_log, f"[TRAIN] Split automático OK. Train={train_count} | Val={val_count}\n")
+        return True
 
     def _parse_train_line(self, line: str):
         m = re.search(r"\b(\d+)\s*/\s*(\d+)\b", line)
@@ -1207,11 +1539,17 @@ class YoloLabelerApp:
         def _worker():
             text = "VRAM: n/a"
             try:
+                check_kwargs = {
+                    "text": True,
+                    "stderr": subprocess.DEVNULL,
+                    "timeout": 1.2,
+                }
+                if os.name == "nt":
+                    check_kwargs["creationflags"] = CREATE_NO_WINDOW
+
                 out = subprocess.check_output(
                     ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                    timeout=1.2,
+                    **check_kwargs,
                 ).strip()
                 if out:
                     first = out.splitlines()[0].split(",")
@@ -1367,6 +1705,7 @@ class YoloLabelerApp:
             "capture_output": self.capture_output_var.get().strip() if hasattr(self, "capture_output_var") else "",
             "capture_w": self.capture_w_var.get().strip() if hasattr(self, "capture_w_var") else "1280",
             "capture_h": self.capture_h_var.get().strip() if hasattr(self, "capture_h_var") else "720",
+            "capture_key": self.capture_key_var.get().strip() if hasattr(self, "capture_key_var") else "Shift",
             "capture_process": self.capture_proc_combo.get().strip() if hasattr(self, "capture_proc_combo") else "",
             "train_model": self.train_model_var.get().strip() if hasattr(self, "train_model_var") else "yolo26n.pt",
             "train_epochs": self.train_epochs_var.get().strip() if hasattr(self, "train_epochs_var") else "80",
@@ -1404,7 +1743,7 @@ class YoloLabelerApp:
             best_weights = sorted(runs_root.rglob("best.pt"), key=lambda p: p.stat().st_mtime, reverse=True)
             if best_weights:
                 return str(best_weights[0])
-        return ""
+        return "yolo26n.pt"
 
     def pick_auto_model(self):
         selected = filedialog.askopenfilename(
@@ -2153,14 +2492,23 @@ class YoloLabelerApp:
         area_b = max(1e-6, (x2b - x1b) * (y2b - y1b))
         return inter / max(1e-6, area_a + area_b - inter)
 
-    def _resolve_model_path(self) -> Path | None:
+    def _resolve_model_source(self) -> str | None:
         value = self.auto_model_var.get().strip()
         if not value:
             return None
+        simple_name = Path(value).name.lower()
+        if simple_name in {"yolo26n.pt", "yolov8n.pt"} and simple_name == value.lower():
+            return value
+
         path = Path(value)
-        if not path.is_absolute():
-            path = (self.project_root / path).resolve()
-        return path
+        if path.is_absolute() or ("/" in value) or ("\\" in value):
+            resolved = path if path.is_absolute() else (self.project_root / path).resolve()
+            return str(resolved)
+
+        return value
+
+    def _is_explicit_file_source(self, source: str) -> bool:
+        return ("/" in source) or ("\\" in source) or Path(source).is_absolute()
 
     def _parse_auto_conf(self) -> float:
         try:
@@ -2171,10 +2519,10 @@ class YoloLabelerApp:
         self.auto_conf_var.set(f"{conf:.2f}")
         return conf
 
-    def _ensure_auto_model_loaded(self, model_path: Path):
-        if self.auto_model is None or self.auto_model_path != str(model_path):
-            self.auto_model = YOLO(str(model_path))
-            self.auto_model_path = str(model_path)
+    def _ensure_auto_model_loaded(self, model_source: str):
+        if self.auto_model is None or self.auto_model_path != str(model_source):
+            self.auto_model = YOLO(str(model_source))
+            self.auto_model_path = str(model_source)
 
     def _collect_boxes_for_target_ids(self, target_ids: set[int], conf: float) -> int:
         image_np = np.array(self.orig_image)
@@ -2214,15 +2562,18 @@ class YoloLabelerApp:
     def auto_label_current_class(self):
         if not self.image_paths or self.orig_image is None:
             return
-        model_path = self._resolve_model_path()
-        if model_path is None or not model_path.exists():
+        model_source = self._resolve_model_source()
+        if model_source is None:
+            messagebox.showerror("Auto-etiquetado", "Modelo no encontrado. Ajusta 'Modelo auto'.")
+            return
+        if self._is_explicit_file_source(model_source) and not Path(model_source).exists():
             messagebox.showerror("Auto-etiquetado", "Modelo no encontrado. Ajusta 'Modelo auto'.")
             return
         conf = self._parse_auto_conf()
         class_name = self.classes[self.class_idx].strip().lower()
 
         try:
-            self._ensure_auto_model_loaded(model_path)
+            self._ensure_auto_model_loaded(model_source)
         except Exception as exc:
             messagebox.showerror("Auto-etiquetado", f"No se pudo cargar modelo:\n{exc}")
             return
@@ -2253,14 +2604,17 @@ class YoloLabelerApp:
     def auto_label_person_to_current_class(self):
         if not self.image_paths or self.orig_image is None:
             return
-        model_path = self._resolve_model_path()
-        if model_path is None or not model_path.exists():
+        model_source = self._resolve_model_source()
+        if model_source is None:
+            messagebox.showerror("Auto PERSONA", "Modelo no encontrado. Ajusta 'Modelo auto'.")
+            return
+        if self._is_explicit_file_source(model_source) and not Path(model_source).exists():
             messagebox.showerror("Auto PERSONA", "Modelo no encontrado. Ajusta 'Modelo auto'.")
             return
 
         conf = self._parse_auto_conf()
         try:
-            self._ensure_auto_model_loaded(model_path)
+            self._ensure_auto_model_loaded(model_source)
         except Exception as exc:
             messagebox.showerror("Auto PERSONA", f"No se pudo cargar modelo:\n{exc}")
             return

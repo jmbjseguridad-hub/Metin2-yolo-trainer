@@ -56,9 +56,9 @@ def main() -> None:
     val_images = root / "data" / "images" / "val"
 
     if not train_images.exists() or not any(train_images.glob("*")):
-        raise ValueError("No hay datos en data/images/train. Ejecuta split_dataset.py primero.")
+        raise ValueError("No hay datos en data/images/train. Usa Split desde la pestaña Etiquetado.")
     if not val_images.exists() or not any(val_images.glob("*")):
-        raise ValueError("No hay datos en data/images/val. Ejecuta split_dataset.py primero.")
+        raise ValueError("No hay datos en data/images/val. Usa Split desde la pestaña Etiquetado.")
 
     yaml_path = root / "data.yaml"
     yaml_data = {
@@ -98,31 +98,33 @@ def main() -> None:
     print(f"Device seleccionado para entrenamiento: {device}")
     print(f"torch.cuda.is_available(): {torch.cuda.is_available()}")
 
-    model = YOLO(args.model)
-    try:
+    def _run_train(device_value: str):
         model.train(
             data=str(yaml_path),
             epochs=args.epochs,
             imgsz=args.imgsz,
             batch=args.batch,
-            device=device,
+            device=device_value,
             project=str(root / args.project),
             name=args.name,
             pretrained=True,
         )
-    except ValueError as exc:
-        if "Invalid CUDA" in str(exc):
+
+    model = YOLO(args.model)
+    try:
+        _run_train(device)
+    except (ValueError, RuntimeError) as exc:
+        msg = str(exc)
+        cuda_runtime_error = (
+            "Invalid CUDA" in msg
+            or "no kernel image is available" in msg
+            or "CUDA error" in msg
+            or "CUDA driver" in msg
+            or "no CUDA GPUs are available" in msg
+        )
+        if cuda_runtime_error and str(device).lower() != "cpu":
             print("CUDA inválido para este entorno, reintentando en CPU...")
-            model.train(
-                data=str(yaml_path),
-                epochs=args.epochs,
-                imgsz=args.imgsz,
-                batch=args.batch,
-                device="cpu",
-                project=str(root / args.project),
-                name=args.name,
-                pretrained=True,
-            )
+            _run_train("cpu")
         else:
             raise
 
