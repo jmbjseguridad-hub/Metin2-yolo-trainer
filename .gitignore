@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual env
+.venv/
+
+# Local runtime/project state
+app_settings.json
+data/
+runs/
+releases/
+build/
+dist/
+
+# Optional local models
+*.pt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
