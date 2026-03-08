@@ -103,8 +103,8 @@
     </section>
 
     <section class="tab-panel" id="tab-captura">
-      <section class="card capture-card">
-        <div class="capture-head">
+      <section class="card tool-card">
+        <div class="section-head">
           <h2>Captura</h2>
           <div class="topbar-actions">
             <button id="btn-refresh-procs" class="btn btn-soft">Refrescar procesos</button>
@@ -152,30 +152,161 @@
     </section>
 
     <section class="tab-panel" id="tab-etiquetado">
-      <section class="card placeholder-card">
-        <h2>Etiquetado</h2>
-        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Etiquetado</h2>
+          <div class="topbar-actions">
+            <button id="btn-label-refresh" class="btn btn-soft">Actualizar</button>
+            <button id="btn-label-open-raw" class="btn btn-soft">Abrir raw</button>
+            <button id="btn-label-open-tk" class="btn btn-primary">Abrir editor completo</button>
+          </div>
+        </div>
+
+        <div class="mini-stats">
+          <div class="stat-box"><span>Total</span><strong id="label-total">0</strong></div>
+          <div class="stat-box"><span>Etiquetadas</span><strong id="label-done">0</strong></div>
+          <div class="stat-box"><span>Pendientes</span><strong id="label-pending">0</strong></div>
+        </div>
+
+        <div class="label-workspace">
+          <div class="panel-block label-canvas-panel">
+            <h3>Editor Canvas</h3>
+            <div class="canvas-card label-canvas-card">
+              <div class="canvas-toolbar">
+                <span id="label-canvas-meta">Canvas: sin imagen</span>
+                <div class="inline-actions">
+                  <select id="label-class-id" class="mini-select"></select>
+                  <button id="btn-label-box-undo" class="btn btn-soft" type="button">Deshacer</button>
+                  <button id="btn-label-box-delete" class="btn btn-soft" type="button">Borrar seleccion</button>
+                  <button id="btn-label-view-reset" class="btn btn-soft" type="button">Reset vista</button>
+                  <button id="btn-label-box-save" class="btn btn-success" type="button">Guardar cajas</button>
+                </div>
+              </div>
+              <div class="canvas-wrap label-canvas-wrap" id="label-canvas-wrap">
+                <canvas id="label-canvas" class="ui-canvas"></canvas>
+              </div>
+              <div class="canvas-help">Dibuja: clic izq + arrastrar | Pan: clic derecho + arrastrar | Zoom: rueda | Seleccion: clic en caja</div>
+            </div>
+          </div>
+
+          <div class="panel-block label-side-panel">
+            <h3>Inspector</h3>
+            <div class="dd" id="label-image-dd">
+              <button type="button" class="dd-btn" id="label-image-btn">(sin imagenes)</button>
+              <div class="dd-menu" id="label-image-menu"></div>
+            </div>
+            <div class="inline-actions">
+              <button id="btn-label-prev" class="btn btn-soft" type="button">Anterior (P)</button>
+              <button id="btn-label-next" class="btn btn-soft" type="button">Siguiente (N)</button>
+            </div>
+            <textarea id="label-text-editor" class="text-block" spellcheck="false" placeholder="Cada linea: class x_center y_center width height"></textarea>
+            <div class="inline-actions">
+              <button id="btn-label-load" class="btn btn-soft">Cargar label</button>
+              <button id="btn-label-save" class="btn btn-success">Guardar label</button>
+            </div>
+            <div class="canvas-help">Hotkeys: N/P navegar, S guardar, X borrar ultima, C clase siguiente, 0-9 clase directa, Ctrl+Z/Ctrl+Shift+Z</div>
+          </div>
+        </div>
       </section>
     </section>
 
     <section class="tab-panel" id="tab-entrenamiento">
-      <section class="card placeholder-card">
-        <h2>Entrenamiento</h2>
-        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Entrenamiento</h2>
+          <div class="topbar-actions">
+            <button id="btn-train-split-copy" class="btn btn-soft">Split copy</button>
+            <button id="btn-train-split-move" class="btn btn-soft">Split move</button>
+            <button id="btn-train-toggle" class="btn btn-success">INICIAR</button>
+          </div>
+        </div>
+
+        <div class="train-grid">
+          <label><span>Modelo</span><input id="train-model" type="text" value="yolo26n.pt" /></label>
+          <label><span>Epochs</span><input id="train-epochs" type="number" min="1" value="80" /></label>
+          <label><span>Imgsz</span><input id="train-imgsz" type="number" min="64" value="1280" /></label>
+          <label><span>Batch</span><input id="train-batch" type="number" value="32" /></label>
+          <label><span>Workers</span><input id="train-workers" type="number" min="0" value="0" /></label>
+          <label><span>Project</span><input id="train-project" type="text" value="runs" /></label>
+          <label><span>Nombre run</span><input id="train-name" type="text" value="metin2_veta_mineral" /></label>
+        </div>
+
+        <div class="train-status-row">
+          <span id="train-status">Idle</span>
+          <span id="train-eta">ETA --:--</span>
+        </div>
+        <div class="meter train-meter"><span id="train-meter-bar"></span></div>
+        <pre id="train-log" class="capture-log"></pre>
       </section>
     </section>
 
     <section class="tab-panel" id="tab-visualizacion">
-      <section class="card placeholder-card">
-        <h2>Visualizacion</h2>
-        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Visualizacion En Vivo</h2>
+          <div class="topbar-actions">
+            <button id="btn-viz-open-runs" class="btn btn-soft">Abrir web_preview</button>
+            <button id="btn-viz-refresh-procs" class="btn btn-soft">Refrescar procesos</button>
+            <button id="btn-viz-live-toggle" class="btn btn-success">INICIAR LIVE</button>
+          </div>
+        </div>
+
+        <div class="viz-grid">
+          <label>
+            <span>Proceso objetivo</span>
+            <div class="dd" id="viz-proc-dd">
+              <button type="button" class="dd-btn" id="viz-proc-btn">(sin procesos detectados)</button>
+              <div class="dd-menu" id="viz-proc-menu"></div>
+            </div>
+          </label>
+          <label><span>Modelo .pt</span><input id="viz-model" type="text" value="" placeholder="auto: ultimo runs/*/weights/best.pt" /></label>
+          <label><span>Confianza</span><input id="viz-conf" type="number" min="0.01" max="0.99" step="0.01" value="0.30" /></label>
+          <label><span>FPS</span><input id="viz-fps" type="number" min="1" max="30" step="1" value="8" /></label>
+        </div>
+
+        <div class="train-status-row">
+          <span id="viz-status">Idle</span>
+          <span id="viz-out">Detecciones: 0</span>
+        </div>
+
+        <div class="canvas-card">
+          <div class="canvas-toolbar">
+            <span id="viz-canvas-meta">Live: sin frame</span>
+            <div class="inline-actions">
+              <button id="btn-viz-live" class="btn btn-soft" type="button">Auto ON</button>
+              <button id="btn-viz-refresh-preview" class="btn btn-soft" type="button">Actualizar frame</button>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="viz-canvas" class="ui-canvas"></canvas>
+          </div>
+        </div>
       </section>
     </section>
 
     <section class="tab-panel" id="tab-ajustes">
-      <section class="card placeholder-card">
-        <h2>Ajustes</h2>
-        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Ajustes</h2>
+          <div class="topbar-actions">
+            <button id="btn-settings-refresh" class="btn btn-soft">Revisar sensores</button>
+            <button id="btn-open-project" class="btn btn-soft">Abrir proyecto</button>
+          </div>
+        </div>
+
+        <div class="mini-stats">
+          <div class="stat-box"><span>Fuente Temp CPU</span><strong id="settings-cpu-source">none</strong></div>
+          <div class="stat-box"><span>Temp CPU</span><strong id="settings-cpu-temp">n/a</strong></div>
+          <div class="stat-box"><span>GPU</span><strong id="settings-gpu-name">n/a</strong></div>
+        </div>
+
+        <div class="panel-block settings-classes">
+          <h3>Classes (classes.txt)</h3>
+          <textarea id="classes-editor" class="text-block" spellcheck="false"></textarea>
+          <div class="inline-actions">
+            <button id="btn-classes-save" class="btn btn-success">Guardar classes.txt</button>
+          </div>
+        </div>
       </section>
     </section>
 
