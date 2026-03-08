@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Metin2 YOLO Web UI</title>
+  <style>
+/*__INLINE_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="bg-orb bg-orb-a"></div>
+  <div class="bg-orb bg-orb-b"></div>
+
+  <main class="app-shell">
+    <header class="topbar">
+      <div>
+        <p class="kicker">Preview Frontend</p>
+        <h1>Metin2 YOLO Control Center</h1>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-refresh" class="btn btn-soft">Actualizar</button>
+        <button id="btn-open-tk" class="btn btn-primary">Abrir app actual</button>
+      </div>
+    </header>
+
+    <nav class="tabbar" aria-label="Secciones">
+      <button class="tab-btn active" data-tab="resumen">Resumen</button>
+      <button class="tab-btn" data-tab="captura">Captura</button>
+      <button class="tab-btn" data-tab="etiquetado">Etiquetado</button>
+      <button class="tab-btn" data-tab="entrenamiento">Entrenamiento</button>
+      <button class="tab-btn" data-tab="visualizacion">Visualizacion</button>
+      <button class="tab-btn" data-tab="ajustes">Ajustes</button>
+    </nav>
+
+    <section class="tab-panel active" id="tab-resumen">
+      <section class="card-grid">
+        <article class="card">
+          <h2>Sistema</h2>
+          <div class="metric-line">
+            <span>CPU</span>
+            <strong id="cpu-val">--%</strong>
+          </div>
+          <div class="meter"><span id="cpu-bar"></span></div>
+
+          <div class="metric-line">
+            <span>RAM</span>
+            <strong id="ram-val">--%</strong>
+          </div>
+          <div class="meter"><span id="ram-bar"></span></div>
+
+          <div class="metric-line compact">
+            <span>Temp CPU</span>
+            <strong id="cpu-temp">n/a</strong>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>GPU</h2>
+          <div class="metric-line compact">
+            <span>Modelo</span>
+            <strong id="gpu-name">n/a</strong>
+          </div>
+
+          <div class="metric-line">
+            <span>Uso GPU</span>
+            <strong id="gpu-util">--%</strong>
+          </div>
+          <div class="meter"><span id="gpu-util-bar"></span></div>
+
+          <div class="metric-line">
+            <span>VRAM</span>
+            <strong id="gpu-vram">--</strong>
+          </div>
+          <div class="meter"><span id="gpu-vram-bar"></span></div>
+
+          <div class="metric-line compact">
+            <span>Temp GPU</span>
+            <strong id="gpu-temp">n/a</strong>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Dataset</h2>
+          <div class="dataset-grid">
+            <button data-open="images_raw" class="dataset-chip"><span>Raw</span><strong id="images-raw">0</strong></button>
+            <button data-open="images_train" class="dataset-chip"><span>Train</span><strong id="images-train">0</strong></button>
+            <button data-open="images_val" class="dataset-chip"><span>Val</span><strong id="images-val">0</strong></button>
+            <div class="dataset-chip ghost"><span>Labels Raw</span><strong id="labels-raw">0</strong></div>
+            <div class="dataset-chip ghost"><span>Labels Train</span><strong id="labels-train">0</strong></div>
+            <div class="dataset-chip ghost"><span>Labels Val</span><strong id="labels-val">0</strong></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="card runs-card">
+        <div class="runs-head">
+          <h2>Runs detectadas</h2>
+          <button data-open="runs" class="btn btn-soft">Abrir carpeta runs</button>
+        </div>
+        <div id="runs-list" class="runs-list"></div>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-captura">
+      <section class="card capture-card">
+        <div class="capture-head">
+          <h2>Captura</h2>
+          <div class="topbar-actions">
+            <button id="btn-refresh-procs" class="btn btn-soft">Refrescar procesos</button>
+            <button id="btn-open-capture-folder" class="btn btn-soft">Abrir salida</button>
+            <button id="btn-capture-toggle" class="btn btn-success">INICIAR</button>
+          </div>
+        </div>
+
+        <div class="capture-grid">
+          <label>
+            <span>Proceso objetivo</span>
+            <div class="dd" id="capture-proc-dd">
+              <button type="button" class="dd-btn" id="capture-proc-btn">(sin procesos detectados)</button>
+              <div class="dd-menu" id="capture-proc-menu"></div>
+            </div>
+          </label>
+          <label>
+            <span>Carpeta salida</span>
+            <input id="capture-output" type="text" value="data/images/raw" />
+          </label>
+          <label>
+            <span>Ancho</span>
+            <input id="capture-width" type="number" min="64" step="1" value="1280" />
+          </label>
+          <label>
+            <span>Alto</span>
+            <input id="capture-height" type="number" min="64" step="1" value="720" />
+          </label>
+          <label>
+            <span>Tecla</span>
+            <div class="dd" id="capture-key-dd">
+              <button type="button" class="dd-btn" id="capture-key-btn">Shift</button>
+              <div class="dd-menu" id="capture-key-menu"></div>
+            </div>
+          </label>
+        </div>
+
+        <div class="capture-status-row">
+          <span id="capture-status">Idle</span>
+          <span id="capture-saved">Imagenes: 0</span>
+        </div>
+
+        <pre id="capture-log" class="capture-log"></pre>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-etiquetado">
+      <section class="card placeholder-card">
+        <h2>Etiquetado</h2>
+        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-entrenamiento">
+      <section class="card placeholder-card">
+        <h2>Entrenamiento</h2>
+        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-visualizacion">
+      <section class="card placeholder-card">
+        <h2>Visualizacion</h2>
+        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-ajustes">
+      <section class="card placeholder-card">
+        <h2>Ajustes</h2>
+        <p>Esta pestana se migrara en el siguiente bloque.</p>
+      </section>
+    </section>
+
+    <footer class="statusbar">
+      <span id="status-text">Inicializando...</span>
+      <span id="last-update">Actualizacion: --:--:--</span>
+      <span id="clock-now">Hora: --:--:--</span>
+    </footer>
+  </main>
+
+  <script>
+//__INLINE_JS__
+  </script>
+</body>
+</html>

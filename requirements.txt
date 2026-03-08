@@ -9,3 +9,4 @@ pydirectinput>=1.0.4
 pyautogui>=0.9.54
 keyboard>=0.13.5
 sv-ttk>=2.6.0
+pywebview>=5.1

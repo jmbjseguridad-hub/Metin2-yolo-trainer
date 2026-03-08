@@ -256,8 +256,8 @@ class YoloLabelerApp:
         self._apply_loaded_settings()
         self._maximize_on_primary_screen()
         self._capture_initial_scaling()
-        self.root.bind("<Configure>", self._on_root_configure)
-        self.root.after(1200, self._scaling_guard_tick)
+        # Apply DPI scaling once on startup to avoid UI stutter while moving/resizing.
+        self.root.after(250, self._apply_monitor_scaling)
         self.root.after(80, self._maximize_on_primary_screen)
         self.root.after(120, self._set_initial_focus)
 
@@ -286,32 +286,38 @@ class YoloLabelerApp:
             style.theme_use("clam")
         except Exception:
             pass
-        self.root.configure(bg="#0f1115")
-        style.configure("TFrame", background="#0f1115")
-        style.configure("TLabel", background="#0f1115", foreground="#d7dce2", font=("Segoe UI", 10), relief="flat")
-        style.configure("Title.TLabel", font=("Segoe UI", 10, "bold"), foreground="#f3f6fb", background="#0f1115")
-        style.configure("TNotebook", background="#0f1115", borderwidth=0, tabmargins=(0, 0, 0, 0))
-        style.configure("TNotebook.Tab", background="#141821", foreground="#d7dce2", padding=(12, 8), borderwidth=0)
+
+        self.root.configure(bg="#0b1220")
+        style.configure("TFrame", background="#0b1220")
+        style.configure("TLabel", background="#0b1220", foreground="#dbe5f3", font=("Segoe UI", 10), relief="flat")
+        style.configure("Form.TLabel", background="#0b1220", foreground="#dbe5f3", font=("Segoe UI", 10))
+        style.configure("Title.TLabel", font=("Segoe UI Semibold", 11), foreground="#f6fbff", background="#0b1220")
+        style.configure("TNotebook", background="#0b1220", borderwidth=0, tabmargins=(0, 0, 0, 0))
+        style.configure("TNotebook.Tab", background="#111c30", foreground="#cad6e8", padding=(14, 9), borderwidth=0)
         style.map(
             "TNotebook.Tab",
-            background=[("selected", "#202635"), ("active", "#1a2230")],
-            foreground=[("selected", "#f3f6fb"), ("active", "#ffffff")],
+            background=[("selected", "#1b2a44"), ("active", "#16253d")],
+            foreground=[("selected", "#f6fbff"), ("active", "#ffffff")],
         )
-        style.configure("Panel.TLabelframe", background="#141821", foreground="#d7dce2", borderwidth=1, relief="solid")
-        style.configure("Panel.TLabelframe.Label", background="#141821", foreground="#9cc3ff", font=("Segoe UI", 9, "bold"))
-        style.configure("TButton", padding=(10, 6), font=("Segoe UI", 9), background="#202635", foreground="#e8edf7")
-        style.map("TButton", background=[("active", "#2a3348")], foreground=[("active", "#ffffff")])
-        style.configure("TEntry", fieldbackground="#11161f", foreground="#e8edf7", insertcolor="#e8edf7")
-        style.configure("TCombobox", fieldbackground="#11161f", foreground="#e8edf7")
-        style.map("TCombobox", fieldbackground=[("readonly", "#11161f")], foreground=[("readonly", "#e8edf7")])
-        style.configure("Title.TLabel", font=("Segoe UI", 10, "bold"))
-        style.configure("Panel.TLabelframe", padding=8)
-        style.configure("Accent.TButton", padding=(12, 7), font=("Segoe UI", 9, "bold"))
+        style.configure("Panel.TLabelframe", background="#101b2d", foreground="#dbe5f3", borderwidth=1, relief="solid")
+        style.configure("Panel.TLabelframe.Label", background="#101b2d", foreground="#8ec5ff", font=("Segoe UI Semibold", 9))
+        style.configure("TButton", padding=(12, 7), font=("Segoe UI Semibold", 9), background="#1b2a44", foreground="#ecf4ff")
+        style.map("TButton", background=[("active", "#223655"), ("pressed", "#17263f")], foreground=[("active", "#ffffff")])
+        style.configure("Accent.TButton", padding=(13, 8), font=("Segoe UI Semibold", 9), background="#2f6fed", foreground="#ffffff")
+        style.map("Accent.TButton", background=[("active", "#3f7bf0"), ("pressed", "#275ed0")])
+        style.configure("ToggleStart.TButton", padding=(14, 8), font=("Segoe UI Semibold", 9), background="#1f9d66", foreground="#ffffff")
+        style.map("ToggleStart.TButton", background=[("active", "#24b172"), ("pressed", "#1a8757")])
+        style.configure("ToggleStop.TButton", padding=(14, 8), font=("Segoe UI Semibold", 9), background="#d04b4b", foreground="#ffffff")
+        style.map("ToggleStop.TButton", background=[("active", "#e55b5b"), ("pressed", "#b84242")])
+        style.configure("TEntry", fieldbackground="#121d31", foreground="#ecf4ff", insertcolor="#ecf4ff", borderwidth=0, relief="flat")
+        style.configure("TCombobox", fieldbackground="#121d31", foreground="#ecf4ff", borderwidth=0, relief="flat")
+        style.map("TCombobox", fieldbackground=[("readonly", "#121d31")], foreground=[("readonly", "#ecf4ff")])
+        style.configure("Panel.TLabelframe", padding=10)
         style.configure(
             "Train.Horizontal.TProgressbar",
-            troughcolor="#1a2330",
+            troughcolor="#13213a",
             background=self.train_progress_base_color,
-            bordercolor="#1a2330",
+            bordercolor="#13213a",
             lightcolor=self.train_progress_base_color,
             darkcolor=self.train_progress_base_color,
         )
@@ -659,15 +665,11 @@ class YoloLabelerApp:
         action()
 
     def _build_proc_picker(self, parent, row: int):
-        tk.Label(
+        ttk.Label(
             parent,
             text="Proceso juego",
-            bg="#0f1115",
-            fg="#d7dce2",
             anchor="w",
-            bd=0,
-            highlightthickness=0,
-            font=("Segoe UI", 10),
+            style="Form.TLabel",
         ).grid(row=row, column=0, sticky="w", pady=(0, 4))
         combo = ttk.Combobox(parent, state="readonly")
         combo.grid(row=row, column=1, sticky="ew", pady=(0, 4))
@@ -684,7 +686,7 @@ class YoloLabelerApp:
         frame.columnconfigure(2, minsize=96)
         self.capture_proc_combo = self._build_proc_picker(frame, 0)
 
-        tk.Label(frame, text="Salida raw", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
+        ttk.Label(frame, text="Salida raw", anchor="w", style="Form.TLabel").grid(row=1, column=0, sticky="w")
         self.capture_output_var = tk.StringVar(value=str(self.settings.get("capture_output", self.project_root / "data" / "images" / "raw")))
         self.capture_output_entry = ttk.Entry(frame, textvariable=self.capture_output_var)
         self.capture_output_entry.grid(row=1, column=1, sticky="ew", pady=4)
@@ -693,7 +695,7 @@ class YoloLabelerApp:
         self.capture_output_btn.grid(row=1, column=2, padx=(6, 0), pady=4)
         self._add_tooltip(self.capture_output_btn, "Selecciona la carpeta de salida para las capturas.")
 
-        tk.Label(frame, text="Resize W/H", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, text="Resize W/H", anchor="w", style="Form.TLabel").grid(row=2, column=0, sticky="w")
         row_resize = ttk.Frame(frame)
         row_resize.grid(row=2, column=1, sticky="w", pady=4)
         self.capture_w_var = tk.StringVar(value=str(self.settings.get("capture_w", "1280")))
@@ -706,7 +708,7 @@ class YoloLabelerApp:
         self._add_tooltip(self.capture_w_entry, "Ancho de salida de cada captura en píxeles.")
         self._add_tooltip(self.capture_h_entry, "Alto de salida de cada captura en píxeles.")
 
-        tk.Label(frame, text="Tecla captura", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
+        ttk.Label(frame, text="Tecla captura", anchor="w", style="Form.TLabel").grid(row=3, column=0, sticky="w")
         capture_key_default = str(self.settings.get("capture_key", "Shift")).strip().title()
         if capture_key_default not in {"Shift", "Alt", "Ctrl", "Space"}:
             capture_key_default = "Shift"
@@ -717,18 +719,11 @@ class YoloLabelerApp:
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 6))
-        self.capture_toggle_btn = tk.Button(
+        self.capture_toggle_btn = ttk.Button(
             row_btn,
             text="INICIAR",
             command=self.start_capture_process,
-            bg="#1f8f4e",
-            fg="#ffffff",
-            activebackground="#2ea561",
-            activeforeground="#ffffff",
-            bd=0,
-            padx=14,
-            pady=6,
-            font=("Segoe UI", 9, "bold"),
+            style="ToggleStart.TButton",
         )
         self.capture_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
         self._add_tooltip(self.capture_toggle_btn, "Inicia o detiene la captura. Se guarda 1 imagen por pulsación de la tecla elegida.")
@@ -736,7 +731,21 @@ class YoloLabelerApp:
         self.capture_status_var = tk.StringVar(value="Idle")
         ttk.Label(frame, textvariable=self.capture_status_var).grid(row=5, column=0, columnspan=3, sticky="w")
 
-        self.capture_log = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", height=28, wrap=tk.NONE)
+        self.capture_log = tk.Text(
+            frame,
+            bg="#0f1a2c",
+            fg="#dbe7f7",
+            insertbackground="#dbe7f7",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#1a2b47",
+            highlightcolor="#2f6fed",
+            padx=8,
+            pady=8,
+            height=28,
+            wrap=tk.NONE,
+        )
         self.capture_log.grid(row=6, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self.capture_log.configure(state="disabled")
         frame.rowconfigure(6, weight=1)
@@ -747,37 +756,37 @@ class YoloLabelerApp:
         frame.columnconfigure(1, weight=1, minsize=420)
         frame.columnconfigure(2, minsize=96)
 
-        tk.Label(frame, text="Modelo", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w")
+        ttk.Label(frame, text="Modelo", anchor="w", style="Form.TLabel").grid(row=0, column=0, sticky="w")
         self.train_model_var = tk.StringVar(value=str(self.settings.get("train_model", "yolo26n.pt")))
         self.train_model_entry = ttk.Entry(frame, textvariable=self.train_model_var)
         self.train_model_entry.grid(row=0, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_model_entry, "Modelo base YOLO (.pt) para comenzar el entrenamiento.")
 
-        tk.Label(frame, text="Epochs", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
+        ttk.Label(frame, text="Epochs", anchor="w", style="Form.TLabel").grid(row=1, column=0, sticky="w")
         self.train_epochs_var = tk.StringVar(value=str(self.settings.get("train_epochs", "80")))
         self.train_epochs_entry = ttk.Entry(frame, textvariable=self.train_epochs_var)
         self.train_epochs_entry.grid(row=1, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_epochs_entry, "Número de épocas de entrenamiento.")
 
-        tk.Label(frame, text="Imgsz", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, text="Imgsz", anchor="w", style="Form.TLabel").grid(row=2, column=0, sticky="w")
         self.train_imgsz_var = tk.StringVar(value=str(self.settings.get("train_imgsz", "1280")))
         self.train_imgsz_entry = ttk.Entry(frame, textvariable=self.train_imgsz_var)
         self.train_imgsz_entry.grid(row=2, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_imgsz_entry, "Tamaño de imagen usado por YOLO durante entrenamiento.")
 
-        tk.Label(frame, text="Batch", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
+        ttk.Label(frame, text="Batch", anchor="w", style="Form.TLabel").grid(row=3, column=0, sticky="w")
         self.train_batch_var = tk.StringVar(value=str(self.settings.get("train_batch", "32")))
         self.train_batch_entry = ttk.Entry(frame, textvariable=self.train_batch_var)
         self.train_batch_entry.grid(row=3, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_batch_entry, "Batch size. Usa -1 para ajuste automático de Ultralytics.")
 
-        tk.Label(frame, text="Project", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=4, column=0, sticky="w")
+        ttk.Label(frame, text="Project", anchor="w", style="Form.TLabel").grid(row=4, column=0, sticky="w")
         self.train_project_var = tk.StringVar(value=str(self.settings.get("train_project", "runs")))
         self.train_project_entry = ttk.Entry(frame, textvariable=self.train_project_var)
         self.train_project_entry.grid(row=4, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_project_entry, "Carpeta base donde se guardarán los resultados de entrenamiento.")
 
-        tk.Label(frame, text="Nombre run", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=5, column=0, sticky="w")
+        ttk.Label(frame, text="Nombre run", anchor="w", style="Form.TLabel").grid(row=5, column=0, sticky="w")
         self.train_name_var = tk.StringVar(value=str(self.settings.get("train_name", "metin2_veta_mineral")))
         self.train_name_entry = ttk.Entry(frame, textvariable=self.train_name_var)
         self.train_name_entry.grid(row=5, column=1, sticky="ew", pady=4)
@@ -785,18 +794,11 @@ class YoloLabelerApp:
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
-        self.train_toggle_btn = tk.Button(
+        self.train_toggle_btn = ttk.Button(
             row_btn,
             text="INICIAR ENTRENAMIENTO",
             command=self.start_train_process,
-            bg="#1f8f4e",
-            fg="#ffffff",
-            activebackground="#2ea561",
-            activeforeground="#ffffff",
-            bd=0,
-            padx=14,
-            pady=6,
-            font=("Segoe UI", 9, "bold"),
+            style="ToggleStart.TButton",
         )
         self.train_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
         self._add_tooltip(self.train_toggle_btn, "Inicia o detiene el entrenamiento YOLO.")
@@ -808,36 +810,50 @@ class YoloLabelerApp:
         self.train_progress_text = tk.Label(
             frame,
             textvariable=self.train_progress_text_var,
-            bg="#1a2330",
-            fg="#e8edf7",
+            bg="#13213a",
+            fg="#f1f7ff",
             bd=0,
             highlightthickness=0,
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI Semibold", 9),
         )
         self.train_progress_text.place(in_=self.train_progress, relx=0.5, rely=0.5, anchor="center")
 
         self.train_status_var = tk.StringVar(value="Idle")
         self.vram_var = tk.StringVar(value="VRAM: n/a")
+        self.system_stats_var = tk.StringVar(value="CPU: n/a | Temp CPU: n/a | Temp GPU: n/a")
         ttk.Label(frame, textvariable=self.train_status_var).grid(row=8, column=0, columnspan=2, sticky="w")
-        ttk.Label(frame, textvariable=self.vram_var).grid(row=8, column=2, sticky="e")
+        self.vram_label = ttk.Label(frame, textvariable=self.vram_var, anchor="e", style="Title.TLabel")
+        self.vram_label.grid(row=8, column=2, sticky="e")
+        self.system_stats_label = ttk.Label(frame, textvariable=self.system_stats_var, anchor="w", style="Form.TLabel")
+        self.system_stats_label.grid(row=9, column=0, columnspan=3, sticky="w")
 
         self.cuda_status_var = tk.StringVar(value="CUDA: comprobando...")
-        self.cuda_status_label = tk.Label(
+        self.cuda_status_label = ttk.Label(
             frame,
             textvariable=self.cuda_status_var,
-            bg="#0f1115",
-            fg="#ffb347",
             anchor="w",
-            bd=0,
-            highlightthickness=0,
-            font=("Segoe UI", 10, "bold"),
+            style="Title.TLabel",
         )
-        self.cuda_status_label.grid(row=9, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        self.cuda_status_label.grid(row=10, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        self.train_log = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", height=22, wrap=tk.NONE)
-        self.train_log.grid(row=10, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.train_log = tk.Text(
+            frame,
+            bg="#0f1a2c",
+            fg="#dbe7f7",
+            insertbackground="#dbe7f7",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#1a2b47",
+            highlightcolor="#2f6fed",
+            padx=8,
+            pady=8,
+            height=22,
+            wrap=tk.NONE,
+        )
+        self.train_log.grid(row=11, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self.train_log.configure(state="disabled")
-        frame.rowconfigure(10, weight=1)
+        frame.rowconfigure(11, weight=1)
         self.root.after(300, self._refresh_cuda_status)
         self.root.after(2000, self._refresh_vram)
 
@@ -868,7 +884,7 @@ class YoloLabelerApp:
             def _apply():
                 self.cuda_status_var.set(text)
                 try:
-                    self.cuda_status_label.configure(fg=color)
+                    self.cuda_status_label.configure(foreground=color)
                 except Exception:
                     pass
 
@@ -883,13 +899,13 @@ class YoloLabelerApp:
         frame.columnconfigure(2, minsize=96)
         self.live_proc_combo = self._build_proc_picker(frame, 0)
 
-        tk.Label(frame, text="Modo", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
+        ttk.Label(frame, text="Modo", anchor="w", style="Form.TLabel").grid(row=1, column=0, sticky="w")
         self.live_mode_var = tk.StringVar(value=str(self.settings.get("live_mode", "Detect")))
         self.live_mode_combo = ttk.Combobox(frame, state="readonly", textvariable=self.live_mode_var, values=["Detect", "Click"])
         self.live_mode_combo.grid(row=1, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.live_mode_combo, "Detect: solo visualiza detecciones. Click: modo con objetivo para click automático.")
 
-        tk.Label(frame, text="Pesos", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, text="Pesos", anchor="w", style="Form.TLabel").grid(row=2, column=0, sticky="w")
         self.live_weights_var = tk.StringVar(value=str(self.settings.get("live_weights", self.project_root / "runs" / "metin2_veta_mineral" / "weights" / "best.pt")))
         self.live_weights_entry = ttk.Entry(frame, textvariable=self.live_weights_var)
         self.live_weights_entry.grid(row=2, column=1, sticky="ew", pady=4)
@@ -898,13 +914,13 @@ class YoloLabelerApp:
         self.live_weights_btn.grid(row=2, column=2, padx=(6, 0), pady=4)
         self._add_tooltip(self.live_weights_btn, "Selecciona archivo de pesos para visualización live.")
 
-        tk.Label(frame, text="Conf", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
+        ttk.Label(frame, text="Conf", anchor="w", style="Form.TLabel").grid(row=3, column=0, sticky="w")
         self.live_conf_var = tk.StringVar(value=str(self.settings.get("live_conf", "0.30")))
         self.live_conf_entry = ttk.Entry(frame, textvariable=self.live_conf_var)
         self.live_conf_entry.grid(row=3, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.live_conf_entry, "Umbral de confianza de detección aplicado en tiempo real.")
 
-        tk.Label(frame, text="FPS", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=4, column=0, sticky="w")
+        ttk.Label(frame, text="FPS", anchor="w", style="Form.TLabel").grid(row=4, column=0, sticky="w")
         self.live_fps_var = tk.StringVar(value=str(self.settings.get("live_fps", "12")))
         self.live_fps_entry = ttk.Entry(frame, textvariable=self.live_fps_var)
         self.live_fps_entry.grid(row=4, column=1, sticky="ew", pady=4)
@@ -913,7 +929,7 @@ class YoloLabelerApp:
         self.live_fps_var.trace_add("write", lambda *_args: self._update_live_runtime_params())
         self._update_live_runtime_params()
 
-        tk.Label(frame, text="Target label (click)", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=5, column=0, sticky="w")
+        ttk.Label(frame, text="Target label (click)", anchor="w", style="Form.TLabel").grid(row=5, column=0, sticky="w")
         self.live_target_var = tk.StringVar(value=str(self.settings.get("live_target", "veta_mineral")))
         self.live_target_entry = ttk.Entry(frame, textvariable=self.live_target_var)
         self.live_target_entry.grid(row=5, column=1, sticky="ew", pady=4)
@@ -921,18 +937,11 @@ class YoloLabelerApp:
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
-        self.live_toggle_btn = tk.Button(
+        self.live_toggle_btn = ttk.Button(
             row_btn,
             text="INICIAR",
             command=self.start_live_process,
-            bg="#1f8f4e",
-            fg="#ffffff",
-            activebackground="#2ea561",
-            activeforeground="#ffffff",
-            bd=0,
-            padx=14,
-            pady=6,
-            font=("Segoe UI", 9, "bold"),
+            style="ToggleStart.TButton",
         )
         self.live_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
         self._add_tooltip(self.live_toggle_btn, "Inicia o detiene la visualización live embebida.")
@@ -943,10 +952,15 @@ class YoloLabelerApp:
         self.live_preview_label = tk.Label(
             frame,
             text="Preview embebido\nPulsa INICIAR",
-            bg="#121721",
-            fg="#9cc3ff",
-            font=("Segoe UI", 10, "bold"),
+            bg="#0f1a2c",
+            fg="#9cc8ff",
+            font=("Segoe UI Semibold", 10),
             justify=tk.CENTER,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#1a2b47",
+            highlightcolor="#2f6fed",
         )
         self.live_preview_label.grid(row=8, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self._add_tooltip(self.live_preview_label, "Vista previa de detecciones sobre la ventana/proceso seleccionado.")
@@ -957,19 +971,29 @@ class YoloLabelerApp:
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
-        title = tk.Label(
+        title = ttk.Label(
             frame,
             text="Etiquetas (classes.txt)",
-            bg="#0f1115",
-            fg="#d7dce2",
             anchor="w",
-            bd=0,
-            highlightthickness=0,
-            font=("Segoe UI", 10),
+            style="Form.TLabel",
         )
         title.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
-        self.classes_text = tk.Text(frame, bg="#0f131a", fg="#d9e2ef", wrap=tk.NONE, height=16)
+        self.classes_text = tk.Text(
+            frame,
+            bg="#0f1a2c",
+            fg="#dbe7f7",
+            insertbackground="#dbe7f7",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#1a2b47",
+            highlightcolor="#2f6fed",
+            padx=8,
+            pady=8,
+            wrap=tk.NONE,
+            height=16,
+        )
         self.classes_text.grid(row=1, column=0, sticky="nsew")
         self.classes_text.insert("1.0", "\n".join(self.classes) + "\n")
         self._add_tooltip(self.classes_text, "Define una etiqueta por línea. Se guarda en classes.txt.")
@@ -1182,21 +1206,21 @@ class YoloLabelerApp:
 
     def _set_capture_button_state(self, running: bool):
         if running:
-            self.capture_toggle_btn.configure(text="PARAR", bg="#b33939", activebackground="#cf3f3f")
+            self.capture_toggle_btn.configure(text="PARAR", style="ToggleStop.TButton")
         else:
-            self.capture_toggle_btn.configure(text="INICIAR", bg="#1f8f4e", activebackground="#2ea561")
+            self.capture_toggle_btn.configure(text="INICIAR", style="ToggleStart.TButton")
 
     def _set_live_button_state(self, running: bool):
         if running:
-            self.live_toggle_btn.configure(text="PARAR", bg="#b33939", activebackground="#cf3f3f")
+            self.live_toggle_btn.configure(text="PARAR", style="ToggleStop.TButton")
         else:
-            self.live_toggle_btn.configure(text="INICIAR", bg="#1f8f4e", activebackground="#2ea561")
+            self.live_toggle_btn.configure(text="INICIAR", style="ToggleStart.TButton")
 
     def _set_train_button_state(self, running: bool):
         if running:
-            self.train_toggle_btn.configure(text="PARAR", bg="#b33939", activebackground="#cf3f3f")
+            self.train_toggle_btn.configure(text="PARAR", style="ToggleStop.TButton")
         else:
-            self.train_toggle_btn.configure(text="INICIAR ENTRENAMIENTO", bg="#1f8f4e", activebackground="#2ea561")
+            self.train_toggle_btn.configure(text="INICIAR ENTRENAMIENTO", style="ToggleStart.TButton")
 
     def _find_window_by_pid(self, target_pid: int) -> int | None:
         user32 = ctypes.windll.user32
@@ -1834,6 +1858,63 @@ class YoloLabelerApp:
 
         def _worker():
             text = "VRAM: n/a"
+            vram_color = "#8ec5ff"
+            sys_text = "CPU: n/a | Temp CPU: n/a | Temp GPU: n/a"
+            sys_color = "#dbe5f3"
+            gpu_temp = None
+
+            def _color_by_ratio(ratio_pct: float) -> str:
+                if ratio_pct >= 85.0:
+                    return "#ff6b6b"
+                if ratio_pct >= 50.0:
+                    return "#ffb347"
+                return "#31d67b"
+
+            def _color_by_temp(temp_c: float | None, warn: float, danger: float) -> str:
+                if temp_c is None:
+                    return "#8ec5ff"
+                if temp_c >= danger:
+                    return "#ff6b6b"
+                if temp_c >= warn:
+                    return "#ffb347"
+                return "#31d67b"
+
+            def _extract_cpu_temp_c() -> float | None:
+                try:
+                    sensors = psutil.sensors_temperatures(fahrenheit=False)
+                except Exception:
+                    return None
+                if not sensors:
+                    return None
+
+                preferred = (
+                    "coretemp",
+                    "k10temp",
+                    "cpu_thermal",
+                    "acpitz",
+                )
+
+                pools = []
+                for key in preferred:
+                    if key in sensors:
+                        pools.append(sensors.get(key) or [])
+                for key, values in sensors.items():
+                    if key not in preferred:
+                        pools.append(values or [])
+
+                for entries in pools:
+                    for entry in entries:
+                        temp_val = getattr(entry, "current", None)
+                        if temp_val is None:
+                            continue
+                        try:
+                            t = float(temp_val)
+                        except Exception:
+                            continue
+                        if -5.0 <= t <= 130.0:
+                            return t
+                return None
+
             try:
                 check_kwargs = {
                     "text": True,
@@ -1844,7 +1925,7 @@ class YoloLabelerApp:
                     check_kwargs["creationflags"] = CREATE_NO_WINDOW
 
                 out = subprocess.check_output(
-                    ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                    ["nvidia-smi", "--query-gpu=memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
                     **check_kwargs,
                 ).strip()
                 if out:
@@ -1853,11 +1934,47 @@ class YoloLabelerApp:
                     total = float(first[1].strip())
                     pct = 0.0 if total <= 0 else (used / total) * 100.0
                     text = f"VRAM: {used:.0f}/{total:.0f} MB ({pct:.0f}%)"
+                    vram_color = _color_by_ratio(pct)
+                    if len(first) >= 3:
+                        try:
+                            gpu_temp = float(first[2].strip())
+                        except Exception:
+                            gpu_temp = None
+            except Exception:
+                pass
+
+            try:
+                cpu_pct = float(psutil.cpu_percent(interval=None))
+                cpu_temp = _extract_cpu_temp_c()
+                cpu_color = _color_by_ratio(cpu_pct)
+                cpu_temp_color = _color_by_temp(cpu_temp, warn=70.0, danger=85.0)
+                gpu_temp_color = _color_by_temp(gpu_temp, warn=75.0, danger=84.0)
+
+                cpu_temp_txt = f"{cpu_temp:.0f}C" if cpu_temp is not None else "n/a"
+                gpu_temp_txt = f"{gpu_temp:.0f}C" if gpu_temp is not None else "n/a"
+                sys_text = f"CPU: {cpu_pct:.0f}% | Temp CPU: {cpu_temp_txt} | Temp GPU: {gpu_temp_txt}"
+                # Escala de color global por el peor indicador del bloque de sistema.
+                severity_rank = {
+                    "#31d67b": 0,
+                    "#8ec5ff": 0,
+                    "#ffb347": 1,
+                    "#ff6b6b": 2,
+                }
+                sys_color = max((cpu_color, cpu_temp_color, gpu_temp_color), key=lambda c: severity_rank.get(c, 0))
             except Exception:
                 pass
 
             def _apply():
                 self.vram_var.set(text)
+                self.system_stats_var.set(sys_text)
+                try:
+                    self.vram_label.configure(foreground=vram_color)
+                except Exception:
+                    pass
+                try:
+                    self.system_stats_label.configure(foreground=sys_color)
+                except Exception:
+                    pass
                 self.vram_refresh_inflight = False
                 self.root.after(2000, self._refresh_vram)
 

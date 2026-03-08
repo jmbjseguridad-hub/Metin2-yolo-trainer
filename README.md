@@ -11,15 +11,18 @@ App unificada en `tkinter` para flujo YOLO de Metin2 (captura, etiquetado, split
 - `requirements.txt` -> dependencias Python
 - `01_install_deps.bat` -> crea `.venv` e instala dependencias
 - `02_open_labeler.bat` -> abre la app
+- `02_open_webui_preview.bat` -> abre preview frontend HTML (pywebview)
 
 ## Uso rápido (Windows)
 
 1. Ejecuta `01_install_deps.bat`
 2. Ejecuta `02_open_labeler.bat`
+3. (Opcional) Ejecuta `02_open_webui_preview.bat` para probar la UI web conectada a backend Python
 
 `01_install_deps.bat` fuerza instalación de `PyTorch CUDA (cu128)`.
 Además, durante la instalación se predescarga `yolo26n.pt` para auto-etiquetado.
 `02_open_labeler.bat` abre la app sin consola. Si hay error de arranque, revisa `logs/labeler_startup.log`.
+`02_open_webui_preview.bat` abre la vista web experimental sin tocar la app principal.
 
 ## Notas
 
