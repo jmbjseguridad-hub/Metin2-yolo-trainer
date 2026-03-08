@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -67,7 +68,7 @@ class WebBridge:
 
     def get_snapshot(self):
         gpu = self._read_gpu_stats()
-        cpu_pct = float(psutil.cpu_percent(interval=None))
+        cpu_pct = float(self._read_cpu_percent())
         ram = psutil.virtual_memory()
         cpu_temp = self._extract_cpu_temp_c()
 
@@ -91,6 +92,28 @@ class WebBridge:
             "runs": self._list_runs(),
         }
         return snapshot
+
+    def _read_cpu_percent(self) -> float:
+        try:
+            # interval>0 gives a real sample; interval=None often returns 0.0 on first calls.
+            value = float(psutil.cpu_percent(interval=0.15))
+            if value < 0:
+                value = 0.0
+            if value > 100:
+                value = 100.0
+            if value > 0.0:
+                return value
+        except Exception:
+            pass
+
+        # Fallback path for systems where cpu_percent can be unreliable.
+        try:
+            t = psutil.cpu_times_percent(interval=0.10)
+            idle = float(getattr(t, "idle", 0.0))
+            value = max(0.0, min(100.0, 100.0 - idle))
+            return value
+        except Exception:
+            return 0.0
 
     def open_folder(self, key: str):
         key = str(key or "").strip().lower()
@@ -133,6 +156,25 @@ class WebBridge:
         try:
             subprocess.Popen(cmd, **kwargs)
             return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_run(self, run_name: str):
+        name = str(run_name or "").strip()
+        if not name:
+            return {"ok": False, "error": "Nombre de run invalido."}
+        if any(ch in name for ch in ("/", "\\", ":")):
+            return {"ok": False, "error": "Nombre de run no permitido."}
+
+        runs_dir = (self.project_root / "runs").resolve()
+        target = (runs_dir / name).resolve()
+        try:
+            if target.parent != runs_dir:
+                return {"ok": False, "error": "Ruta de run invalida."}
+            if not target.exists() or not target.is_dir():
+                return {"ok": False, "error": "La run no existe."}
+            shutil.rmtree(target)
+            return {"ok": True, "name": name}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -463,6 +505,10 @@ class WebBridge:
                 "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | "
                 "Select-Object -First 1 -ExpandProperty CurrentTemperature"
             ),
+            (
+                "(Get-Counter '\\Thermal Zone Information(*)\\Temperature' -ErrorAction SilentlyContinue).CounterSamples | "
+                "Select-Object -First 1 -ExpandProperty CookedValue"
+            ),
         ]
 
         for idx, ps_script in enumerate(scripts):
@@ -486,9 +532,40 @@ class WebBridge:
             # MSAcpi returns tenths of Kelvin.
             if idx == 2:
                 value = (value / 10.0) - 273.15
+            # Get-Counter commonly returns Kelvin.
+            elif idx == 3 and 200.0 <= value <= 450.0:
+                value = value - 273.15
 
             if -5.0 <= value <= 130.0:
                 return value
+
+        # Legacy fallback: some systems still expose only WMIC thermal zone.
+        try:
+            out = subprocess.check_output(
+                [
+                    "wmic",
+                    "/namespace:\\root\\wmi",
+                    "PATH",
+                    "MSAcpi_ThermalZoneTemperature",
+                    "get",
+                    "CurrentTemperature",
+                    "/value",
+                ],
+                **kwargs,
+            ).strip()
+            for line in str(out).splitlines():
+                raw = line.strip()
+                if not raw.lower().startswith("currenttemperature="):
+                    continue
+                val_txt = raw.split("=", 1)[1].strip()
+                if not val_txt:
+                    continue
+                value = float(val_txt)
+                value = (value / 10.0) - 273.15
+                if -5.0 <= value <= 130.0:
+                    return value
+        except Exception:
+            pass
 
         return None
 

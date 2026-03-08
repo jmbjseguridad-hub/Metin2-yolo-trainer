@@ -5,6 +5,7 @@ let clockTimerId = null;
 let captureProcItems = [];
 let captureProcValue = "";
 let captureKeyValue = "Shift";
+let confirmResolve = null;
 
 function pctColor(value) {
   if (value == null || Number.isNaN(value)) return "#56a1ff";
@@ -26,9 +27,57 @@ function setText(id, text) {
   if (el) el.textContent = text;
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function runBadge(hasBest) {
   if (hasBest) return '<span class="badge ok">best.pt</span>';
   return '<span class="badge">sin best.pt</span>';
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function closeConfirmModal() {
+  const modal = document.getElementById("confirm-modal");
+  if (modal) {
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+  }
+}
+
+function openConfirmModal(message) {
+  const modal = document.getElementById("confirm-modal");
+  const txt = document.getElementById("confirm-text");
+  if (!modal || !txt) {
+    return Promise.resolve(false);
+  }
+
+  txt.textContent = String(message || "Confirmar accion");
+  modal.classList.add("open");
+  modal.setAttribute("aria-hidden", "false");
+
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+  });
+}
+
+function resolveConfirm(value) {
+  if (typeof confirmResolve === "function") {
+    const fn = confirmResolve;
+    confirmResolve = null;
+    closeConfirmModal();
+    fn(!!value);
+  } else {
+    closeConfirmModal();
+  }
 }
 
 function activateTab(tabName) {
@@ -102,9 +151,55 @@ async function refreshSnapshot() {
         runsNode.innerHTML = '<div class="run-item"><span>No hay runs aun</span><span class="badge">vacio</span></div>';
       } else {
         runsNode.innerHTML = runs
-          .slice(0, 40)
-          .map((r) => `<div class="run-item"><span>${r.name}</span>${runBadge(!!r.has_best)}</div>`)
+          .slice(0, 100)
+          .map((r) => {
+            const safeName = escapeHtml(r.name);
+            const encodedName = encodeURIComponent(String(r.name || ""));
+            return `<div class="run-item">
+              <div class="run-main"><span class="run-name" title="${safeName}">${safeName}</span>${runBadge(!!r.has_best)}</div>
+              <div class="run-actions"><button type="button" class="btn-run-delete" data-run-name="${encodedName}">Borrar</button></div>
+            </div>`;
+          })
           .join("");
+
+        runsNode.querySelectorAll(".btn-run-delete[data-run-name]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const encoded = String(btn.getAttribute("data-run-name") || "").trim();
+            const name = decodeURIComponent(encoded || "").trim();
+            if (!name) return;
+            const ok = await openConfirmModal(`Quieres borrar la run '${name}'? Esta accion no se puede deshacer.`);
+            if (!ok) return;
+
+            const row = btn.closest(".run-item");
+            if (row) {
+              row.classList.add("deleting");
+            }
+            try {
+              const res = await window.pywebview.api.delete_run(name);
+              if (!res?.ok) {
+                if (row) {
+                  row.classList.remove("deleting");
+                }
+                setText("status-text", `No se pudo borrar run: ${res?.error || "error"}`);
+                return;
+              }
+
+              if (row) {
+                row.classList.remove("deleting");
+                row.classList.add("removing");
+                await sleep(340);
+              }
+
+              setText("status-text", `Run borrada: ${name}`);
+              await refreshSnapshot();
+            } catch (err) {
+              if (row) {
+                row.classList.remove("deleting");
+              }
+              setText("status-text", `Error borrando run: ${String(err)}`);
+            }
+          });
+        });
       }
     }
 
@@ -341,6 +436,18 @@ window.addEventListener("pywebviewready", async () => {
   });
 
   document.addEventListener("click", () => closeAllDropdowns());
+  document.getElementById("confirm-cancel")?.addEventListener("click", () => resolveConfirm(false));
+  document.getElementById("confirm-accept")?.addEventListener("click", () => resolveConfirm(true));
+  document.getElementById("confirm-modal")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.id === "confirm-modal") {
+      resolveConfirm(false);
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      resolveConfirm(false);
+    }
+  });
   renderKeyDropdown();
 
   activateTab("resumen");
