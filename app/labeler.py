@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+import math
 import tkinter as tk
 import json
 from datetime import datetime
@@ -216,6 +217,18 @@ class YoloLabelerApp:
         self.log_queues: dict[str, queue.Queue] = {}
         self.log_line_counts: dict[str, int] = {}
         self.vram_refresh_inflight = False
+        self.train_total_epochs_current = None
+        self.train_started_at = None
+        self.train_eta_target_ts = None
+        self.train_eta_after_id = None
+        self.train_eta_last_epoch = 0
+        self.train_eta_min_epoch_for_calc = 4
+        self.train_eta_recalc_every_epochs = 3
+        self.train_progress_anim_after_id = None
+        self.train_progress_anim_phase = 0.0
+        self.train_progress_anim_interval_ms = 90
+        self.train_progress_base_color = "#2ec27e"
+        self.train_progress_glow_color = "#5ad9a0"
         self.active_tab_id = ""
         self.canvas_events_bound = False
         self.capture_thread = None
@@ -241,9 +254,11 @@ class YoloLabelerApp:
         self._setup_style()
         self._build_ui()
         self._apply_loaded_settings()
+        self._maximize_on_primary_screen()
         self._capture_initial_scaling()
         self.root.bind("<Configure>", self._on_root_configure)
         self.root.after(1200, self._scaling_guard_tick)
+        self.root.after(80, self._maximize_on_primary_screen)
         self.root.after(120, self._set_initial_focus)
 
         if self.image_paths:
@@ -292,6 +307,14 @@ class YoloLabelerApp:
         style.configure("Title.TLabel", font=("Segoe UI", 10, "bold"))
         style.configure("Panel.TLabelframe", padding=8)
         style.configure("Accent.TButton", padding=(12, 7), font=("Segoe UI", 9, "bold"))
+        style.configure(
+            "Train.Horizontal.TProgressbar",
+            troughcolor="#1a2330",
+            background=self.train_progress_base_color,
+            bordercolor="#1a2330",
+            lightcolor=self.train_progress_base_color,
+            darkcolor=self.train_progress_base_color,
+        )
 
     def _capture_initial_scaling(self):
         self.root.update_idletasks()
@@ -743,7 +766,7 @@ class YoloLabelerApp:
         self._add_tooltip(self.train_imgsz_entry, "Tamaño de imagen usado por YOLO durante entrenamiento.")
 
         tk.Label(frame, text="Batch", bg="#0f1115", fg="#d7dce2", anchor="w", bd=0, highlightthickness=0, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w")
-        self.train_batch_var = tk.StringVar(value=str(self.settings.get("train_batch", "-1")))
+        self.train_batch_var = tk.StringVar(value=str(self.settings.get("train_batch", "32")))
         self.train_batch_entry = ttk.Entry(frame, textvariable=self.train_batch_var)
         self.train_batch_entry.grid(row=3, column=1, sticky="ew", pady=4)
         self._add_tooltip(self.train_batch_entry, "Batch size. Usa -1 para ajuste automático de Ultralytics.")
@@ -762,17 +785,36 @@ class YoloLabelerApp:
 
         row_btn = ttk.Frame(frame)
         row_btn.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 4))
-        self.train_start_btn = ttk.Button(row_btn, text="Iniciar entrenamiento", command=self.start_train_process)
-        self.train_start_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self._add_tooltip(self.train_start_btn, "Lanza el entrenamiento YOLO con los parámetros actuales.")
+        self.train_toggle_btn = tk.Button(
+            row_btn,
+            text="INICIAR ENTRENAMIENTO",
+            command=self.start_train_process,
+            bg="#1f8f4e",
+            fg="#ffffff",
+            activebackground="#2ea561",
+            activeforeground="#ffffff",
+            bd=0,
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.train_toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._add_tooltip(self.train_toggle_btn, "Inicia o detiene el entrenamiento YOLO.")
 
-        self.train_stop_btn = ttk.Button(row_btn, text="Parar", command=lambda: self.stop_job("train"))
-        self.train_stop_btn.pack(side=tk.LEFT)
-        self._add_tooltip(self.train_stop_btn, "Detiene el proceso de entrenamiento activo.")
-
-        self.train_progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
+        self.train_progress = ttk.Progressbar(frame, mode="determinate", maximum=100, style="Train.Horizontal.TProgressbar")
         self.train_progress.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(0, 4))
         self._add_tooltip(self.train_progress, "Progreso estimado de épocas detectado desde el log de entrenamiento.")
+        self.train_progress_text_var = tk.StringVar(value="0%")
+        self.train_progress_text = tk.Label(
+            frame,
+            textvariable=self.train_progress_text_var,
+            bg="#1a2330",
+            fg="#e8edf7",
+            bd=0,
+            highlightthickness=0,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.train_progress_text.place(in_=self.train_progress, relx=0.5, rely=0.5, anchor="center")
 
         self.train_status_var = tk.StringVar(value="Idle")
         self.vram_var = tk.StringVar(value="VRAM: n/a")
@@ -1025,37 +1067,74 @@ class YoloLabelerApp:
         if selected:
             self.live_weights_var.set(selected)
 
-    def _start_job(self, key: str, cmd: list[str], log_widget: tk.Text, status_var: tk.StringVar, on_line=None):
+    def _python_for_jobs(self) -> str:
+        try:
+            current = Path(sys.executable).resolve()
+            if current.name.lower() == "pythonw.exe":
+                alt = current.with_name("python.exe")
+                if alt.exists():
+                    return str(alt)
+        except Exception:
+            pass
+        return sys.executable
+
+    def _start_job(self, key: str, cmd: list[str], log_widget: tk.Text, status_var: tk.StringVar, on_line=None, on_finish=None):
         if key in self.running_jobs and self.running_jobs[key].poll() is None:
             messagebox.showwarning("Proceso activo", f"Ya hay un proceso en ejecución: {key}")
             return
 
         self._append_log(log_widget, f"\n$ {' '.join(cmd)}\n")
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        popen_kwargs = {
+            "cwd": str(self.project_root),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "env": env,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = CREATE_NO_WINDOW
+
         proc = subprocess.Popen(
             cmd,
-            cwd=str(self.project_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
+            **popen_kwargs,
         )
         self.running_jobs[key] = proc
         status_var.set("Running")
 
         q = queue.Queue()
         self.log_queues[key] = q
+        reader_done = False
 
         def _reader():
             try:
                 if proc.stdout is not None:
-                    for line in proc.stdout:
-                        q.put(line)
+                    chunk = []
+                    while True:
+                        ch = proc.stdout.read(1)
+                        if ch == "":
+                            if chunk:
+                                q.put("".join(chunk) + "\n")
+                            break
+                        if ch in {"\n", "\r"}:
+                            if chunk:
+                                q.put("".join(chunk) + "\n")
+                                chunk = []
+                        else:
+                            chunk.append(ch)
             finally:
                 q.put(None)
 
         threading.Thread(target=_reader, daemon=True).start()
 
         def _pump():
+            nonlocal reader_done
             lines_batch = []
             while True:
                 try:
@@ -1063,16 +1142,8 @@ class YoloLabelerApp:
                 except queue.Empty:
                     break
                 if item is None:
-                    if lines_batch:
-                        self._append_log(log_widget, "".join(lines_batch))
-                        if on_line is not None:
-                            for row in lines_batch:
-                                on_line(row)
-                    code = proc.poll()
-                    status_var.set(f"Finalizado (code={code})")
-                    self.running_jobs.pop(key, None)
-                    self.log_queues.pop(key, None)
-                    return
+                    reader_done = True
+                    continue
                 lines_batch.append(item)
 
             if lines_batch:
@@ -1080,6 +1151,22 @@ class YoloLabelerApp:
                 if on_line is not None:
                     for row in lines_batch:
                         on_line(row)
+
+            if reader_done:
+                code = proc.poll()
+                if code is None:
+                    self.root.after(200, _pump)
+                    return
+                status_var.set(f"Finalizado (code={code})")
+                self.running_jobs.pop(key, None)
+                self.log_queues.pop(key, None)
+                if on_finish is not None:
+                    try:
+                        on_finish(code)
+                    except Exception:
+                        pass
+                return
+
             self.root.after(100, _pump)
 
         self.root.after(100, _pump)
@@ -1104,6 +1191,12 @@ class YoloLabelerApp:
             self.live_toggle_btn.configure(text="PARAR", bg="#b33939", activebackground="#cf3f3f")
         else:
             self.live_toggle_btn.configure(text="INICIAR", bg="#1f8f4e", activebackground="#2ea561")
+
+    def _set_train_button_state(self, running: bool):
+        if running:
+            self.train_toggle_btn.configure(text="PARAR", bg="#b33939", activebackground="#cf3f3f")
+        else:
+            self.train_toggle_btn.configure(text="INICIAR ENTRENAMIENTO", bg="#1f8f4e", activebackground="#2ea561")
 
     def _find_window_by_pid(self, target_pid: int) -> int | None:
         user32 = ctypes.windll.user32
@@ -1295,12 +1388,30 @@ class YoloLabelerApp:
         self.save_app_settings()
 
     def run_split_process(self, move: bool):
-        cmd = [sys.executable, "scripts/split_dataset.py", "--root", "."]
+        cmd = [self._python_for_jobs(), "-X", "utf8", "-u", "scripts/split_dataset.py", "--root", "."]
         if move:
             cmd.append("--move")
-        self._start_job("split", cmd, self.train_log, self.train_status_var)
+
+        def _on_split_finish(code: int | None):
+            ok = int(code or 0) == 0
+            mode_txt = "move" if move else "copy"
+            if ok:
+                self.train_status_var.set("Split completado")
+                self.update_info(f"Split {mode_txt} completado")
+                messagebox.showinfo("Split", f"Split {mode_txt} completado correctamente.")
+            else:
+                self.train_status_var.set(f"Split falló (code={code})")
+                messagebox.showerror("Split", "El split falló. Revisa el log en Entrenamiento.")
+
+        self._start_job("split", cmd, self.train_log, self.train_status_var, on_finish=_on_split_finish)
 
     def start_train_process(self):
+        running_train = "train" in self.running_jobs and self.running_jobs["train"].poll() is None
+        if running_train:
+            self.train_status_var.set("Deteniendo entrenamiento...")
+            self.stop_job("train")
+            return
+
         try:
             epochs = int(self.train_epochs_var.get().strip())
             imgsz = int(self.train_imgsz_var.get().strip())
@@ -1313,8 +1424,19 @@ class YoloLabelerApp:
             return
 
         self.train_progress["value"] = 0
+        self.train_progress_text_var.set("0%")
+        self.train_total_epochs_current = max(1, epochs)
+        self.train_started_at = time.time()
+        self.train_eta_target_ts = None
+        self.train_eta_last_epoch = 0
+        self.train_status_var.set("Running | ETA estimando...")
+        self._schedule_train_eta_tick()
+        self._start_train_progress_animation()
         cmd = [
-            sys.executable,
+            self._python_for_jobs(),
+            "-X",
+            "utf8",
+            "-u",
             "scripts/train_yolo.py",
             "--root",
             ".",
@@ -1331,7 +1453,28 @@ class YoloLabelerApp:
             "--name",
             self.train_name_var.get().strip() or "metin2_veta_mineral",
         ]
-        self._start_job("train", cmd, self.train_log, self.train_status_var, on_line=self._parse_train_line)
+        self._set_train_button_state(True)
+
+        def _on_train_finish(code):
+            if int(code or 0) == 0:
+                self.train_progress["value"] = 100
+                self.train_progress_text_var.set("100%")
+            self.train_total_epochs_current = None
+            self.train_started_at = None
+            self.train_eta_target_ts = None
+            self.train_eta_last_epoch = 0
+            self._cancel_train_eta_tick()
+            self._cancel_train_progress_animation()
+            self._set_train_button_state(False)
+
+        self._start_job(
+            "train",
+            cmd,
+            self.train_log,
+            self.train_status_var,
+            on_line=self._parse_train_line,
+            on_finish=_on_train_finish,
+        )
 
     def _count_images_in_folder(self, folder: Path) -> int:
         try:
@@ -1399,18 +1542,171 @@ class YoloLabelerApp:
         return True
 
     def _parse_train_line(self, line: str):
-        m = re.search(r"\b(\d+)\s*/\s*(\d+)\b", line)
-        if not m:
+        matches = re.findall(r"\b(\d+)\s*/\s*(\d+)\b", line)
+        if not matches:
             return
+
         try:
-            cur = int(m.group(1))
-            total = int(m.group(2))
-            if total <= 0:
+            selected = None
+            expected = int(self.train_total_epochs_current) if self.train_total_epochs_current is not None else None
+            for cur_txt, total_txt in matches:
+                cur = int(cur_txt)
+                total = int(total_txt)
+                if expected is not None and total == expected:
+                    selected = (cur, total)
+                    break
+
+            if selected is None:
                 return
+
+            cur, total = selected
+            if total <= 0 or cur < 0:
+                return
+
             pct = max(0.0, min(100.0, (cur / total) * 100.0))
             self.train_progress["value"] = pct
+            self.train_progress_text_var.set(f"{pct:.0f}%")
+
+            eta_txt = "estimando..."
+            should_recalc_eta = (
+                cur >= int(self.train_eta_min_epoch_for_calc)
+                and (
+                    self.train_eta_last_epoch <= 0
+                    or (cur - self.train_eta_last_epoch) >= int(self.train_eta_recalc_every_epochs)
+                    or cur >= total
+                )
+            )
+
+            if self.train_started_at is not None and pct > 0.0 and should_recalc_eta:
+                elapsed = max(0.0, time.time() - float(self.train_started_at))
+                remaining_raw = max(0.0, elapsed * (100.0 - pct) / pct)
+                if self.train_eta_target_ts is not None:
+                    old_remaining = max(0.0, float(self.train_eta_target_ts) - time.time())
+                    remaining = (old_remaining * 0.7) + (remaining_raw * 0.3)
+                else:
+                    remaining = remaining_raw
+                self.train_eta_target_ts = time.time() + remaining
+                self.train_eta_last_epoch = cur
+                rem_seconds = int(round(remaining))
+                if rem_seconds >= 3600:
+                    h = rem_seconds // 3600
+                    m = (rem_seconds % 3600) // 60
+                    s = rem_seconds % 60
+                    eta_txt = f"{h:02d}:{m:02d}:{s:02d}"
+                else:
+                    m = rem_seconds // 60
+                    s = rem_seconds % 60
+                    eta_txt = f"{m:02d}:{s:02d}"
+            elif self.train_eta_target_ts is None:
+                eta_txt = f"estimando... ({cur}/{max(1, self.train_eta_min_epoch_for_calc)} epochs)"
+            else:
+                rem = int(round(float(self.train_eta_target_ts) - time.time()))
+                eta_txt = self._format_eta(rem)
+
+            self.train_status_var.set(f"Running | ETA {eta_txt}")
         except Exception:
             pass
+
+    def _format_eta(self, total_seconds: int) -> str:
+        total_seconds = max(0, int(total_seconds))
+        if total_seconds >= 3600:
+            h = total_seconds // 3600
+            m = (total_seconds % 3600) // 60
+            s = total_seconds % 60
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        m = total_seconds // 60
+        s = total_seconds % 60
+        return f"{m:02d}:{s:02d}"
+
+    def _cancel_train_eta_tick(self):
+        if self.train_eta_after_id is not None:
+            try:
+                self.root.after_cancel(self.train_eta_after_id)
+            except Exception:
+                pass
+            self.train_eta_after_id = None
+
+    def _cancel_train_progress_animation(self):
+        if self.train_progress_anim_after_id is not None:
+            try:
+                self.root.after_cancel(self.train_progress_anim_after_id)
+            except Exception:
+                pass
+            self.train_progress_anim_after_id = None
+
+        try:
+            style = ttk.Style(self.root)
+            style.configure(
+                "Train.Horizontal.TProgressbar",
+                background=self.train_progress_base_color,
+                lightcolor=self.train_progress_base_color,
+                darkcolor=self.train_progress_base_color,
+            )
+        except Exception:
+            pass
+
+    def _start_train_progress_animation(self):
+        self._cancel_train_progress_animation()
+        self.train_progress_anim_phase = 0.0
+        self.train_progress_anim_after_id = self.root.after(self.train_progress_anim_interval_ms, self._tick_train_progress_animation)
+
+    def _blend_hex_color(self, c1: str, c2: str, t: float) -> str:
+        t = max(0.0, min(1.0, float(t)))
+        try:
+            c1 = c1.lstrip("#")
+            c2 = c2.lstrip("#")
+            r1, g1, b1 = int(c1[0:2], 16), int(c1[2:4], 16), int(c1[4:6], 16)
+            r2, g2, b2 = int(c2[0:2], 16), int(c2[2:4], 16), int(c2[4:6], 16)
+            r = int(round(r1 + (r2 - r1) * t))
+            g = int(round(g1 + (g2 - g1) * t))
+            b = int(round(b1 + (b2 - b1) * t))
+            return f"#{r:02x}{g:02x}{b:02x}"
+        except Exception:
+            return self.train_progress_base_color
+
+    def _tick_train_progress_animation(self):
+        self.train_progress_anim_after_id = None
+        running_train = "train" in self.running_jobs and self.running_jobs["train"].poll() is None
+        if not running_train:
+            self._cancel_train_progress_animation()
+            return
+
+        try:
+            self.train_progress_anim_phase = (self.train_progress_anim_phase + 0.20) % (2.0 * math.pi)
+            eased = 0.5 - (0.5 * math.cos(self.train_progress_anim_phase))
+            mix = 0.08 + (0.24 * eased)
+            color = self._blend_hex_color(self.train_progress_base_color, self.train_progress_glow_color, mix)
+            style = ttk.Style(self.root)
+            style.configure(
+                "Train.Horizontal.TProgressbar",
+                background=color,
+                lightcolor=color,
+                darkcolor=color,
+            )
+
+            pct = int(round(float(self.train_progress["value"])))
+            pct = max(0, min(100, pct))
+            self.train_progress_text_var.set(f"{pct}%")
+        except Exception:
+            pass
+
+        self.train_progress_anim_after_id = self.root.after(self.train_progress_anim_interval_ms, self._tick_train_progress_animation)
+
+    def _schedule_train_eta_tick(self):
+        self._cancel_train_eta_tick()
+        self.train_eta_after_id = self.root.after(1000, self._update_train_eta_tick)
+
+    def _update_train_eta_tick(self):
+        self.train_eta_after_id = None
+        running_train = "train" in self.running_jobs and self.running_jobs["train"].poll() is None
+        if not running_train:
+            return
+
+        if self.train_eta_target_ts is not None:
+            rem = int(round(float(self.train_eta_target_ts) - time.time()))
+            self.train_status_var.set(f"Running | ETA {self._format_eta(rem)}")
+
+        self.train_eta_after_id = self.root.after(1000, self._update_train_eta_tick)
 
     def start_live_process(self):
         if self.live_running:
@@ -1570,6 +1866,8 @@ class YoloLabelerApp:
         threading.Thread(target=_worker, daemon=True).start()
 
     def on_close(self):
+        self._cancel_train_eta_tick()
+        self._cancel_train_progress_animation()
         self.save_app_settings()
         if self.capture_running:
             self.capture_stop_event.set()
@@ -1612,6 +1910,16 @@ class YoloLabelerApp:
                     self.root.geometry(f"{w}x{h}+{x}+{y}")
                 else:
                     self.root.geometry(geometry)
+        except Exception:
+            pass
+
+    def _maximize_on_primary_screen(self):
+        try:
+            # Place the toplevel on the primary monitor origin before maximizing.
+            sw = max(self.min_window_w, int(self.root.winfo_screenwidth()))
+            sh = max(self.min_window_h, int(self.root.winfo_screenheight()))
+            self.root.geometry(f"{sw}x{sh}+0+0")
+            self.root.state("zoomed")
         except Exception:
             pass
 
@@ -1710,7 +2018,7 @@ class YoloLabelerApp:
             "train_model": self.train_model_var.get().strip() if hasattr(self, "train_model_var") else "yolo26n.pt",
             "train_epochs": self.train_epochs_var.get().strip() if hasattr(self, "train_epochs_var") else "80",
             "train_imgsz": self.train_imgsz_var.get().strip() if hasattr(self, "train_imgsz_var") else "1280",
-            "train_batch": self.train_batch_var.get().strip() if hasattr(self, "train_batch_var") else "-1",
+            "train_batch": self.train_batch_var.get().strip() if hasattr(self, "train_batch_var") else "32",
             "train_project": self.train_project_var.get().strip() if hasattr(self, "train_project_var") else "runs",
             "train_name": self.train_name_var.get().strip() if hasattr(self, "train_name_var") else "metin2_veta_mineral",
             "live_mode": self.live_mode_var.get().strip() if hasattr(self, "live_mode_var") else "Detect",
@@ -2503,6 +2811,10 @@ class YoloLabelerApp:
         path = Path(value)
         if path.is_absolute() or ("/" in value) or ("\\" in value):
             resolved = path if path.is_absolute() else (self.project_root / path).resolve()
+            if resolved.exists():
+                return str(resolved)
+            if simple_name in {"yolo26n.pt", "yolov8n.pt"}:
+                return simple_name
             return str(resolved)
 
         return value
@@ -2523,6 +2835,29 @@ class YoloLabelerApp:
         if self.auto_model is None or self.auto_model_path != str(model_source):
             self.auto_model = YOLO(str(model_source))
             self.auto_model_path = str(model_source)
+
+    def _person_model_candidates(self) -> list[str]:
+        candidates = ["yolo16n.pt", "yolo26n.pt", "yolov8n.pt"]
+        seen = set()
+        ordered = []
+        for item in candidates:
+            key = item.strip().lower()
+            if key and key not in seen:
+                seen.add(key)
+                ordered.append(item)
+        return ordered
+
+    def _try_load_first_available_model(self, candidates: list[str]) -> tuple[str | None, str | None]:
+        last_error = None
+        for source in candidates:
+            if self._is_explicit_file_source(source) and not Path(source).exists():
+                continue
+            try:
+                self._ensure_auto_model_loaded(source)
+                return source, None
+            except Exception as exc:
+                last_error = str(exc)
+        return None, last_error
 
     def _collect_boxes_for_target_ids(self, target_ids: set[int], conf: float) -> int:
         image_np = np.array(self.orig_image)
@@ -2604,20 +2939,18 @@ class YoloLabelerApp:
     def auto_label_person_to_current_class(self):
         if not self.image_paths or self.orig_image is None:
             return
-        model_source = self._resolve_model_source()
-        if model_source is None:
-            messagebox.showerror("Auto PERSONA", "Modelo no encontrado. Ajusta 'Modelo auto'.")
-            return
-        if self._is_explicit_file_source(model_source) and not Path(model_source).exists():
-            messagebox.showerror("Auto PERSONA", "Modelo no encontrado. Ajusta 'Modelo auto'.")
+
+        person_candidates = self._person_model_candidates()
+        loaded_source, load_error = self._try_load_first_available_model(person_candidates)
+        if loaded_source is None:
+            detail = f"\nÚltimo error: {load_error}" if load_error else ""
+            messagebox.showerror(
+                "Auto PERSONA",
+                f"No se pudo cargar ningún modelo para PERSONA ({', '.join(person_candidates)}).{detail}",
+            )
             return
 
         conf = self._parse_auto_conf()
-        try:
-            self._ensure_auto_model_loaded(model_source)
-        except Exception as exc:
-            messagebox.showerror("Auto PERSONA", f"No se pudo cargar modelo:\n{exc}")
-            return
 
         names = getattr(self.auto_model.model, "names", {})
         person_ids = {
@@ -2628,7 +2961,7 @@ class YoloLabelerApp:
         if not person_ids:
             messagebox.showwarning(
                 "Auto PERSONA",
-                "El modelo actual no tiene clase 'person/persona'. Usa un modelo general (ej: yolo26n.pt).",
+                "El modelo actual no tiene clase 'person/persona'. Usa un modelo general (ej: yolo16n.pt o yolo26n.pt).",
             )
             return
 

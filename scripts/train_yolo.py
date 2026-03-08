@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 
 import torch
@@ -8,11 +9,13 @@ from ultralytics import YOLO
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Entrena YOLO para vetas minerales")
+    default_workers = 0 if os.name == "nt" else 8
     parser.add_argument("--root", default=".", help="Raíz del proyecto")
     parser.add_argument("--model", default="yolo26n.pt", help="Modelo base YOLO")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--imgsz", type=int, default=960)
     parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--workers", type=int, default=default_workers, help="Workers dataloader (Windows recomendado: 0)")
     parser.add_argument("--device", default="auto", help="auto|0|1|cpu (auto elige la GPU CUDA con más VRAM)")
     parser.add_argument("--project", default="runs")
     parser.add_argument("--name", default="metin2_veta_mineral")
@@ -97,6 +100,7 @@ def main() -> None:
 
     print(f"Device seleccionado para entrenamiento: {device}")
     print(f"torch.cuda.is_available(): {torch.cuda.is_available()}")
+    print(f"workers dataloader: {args.workers}")
 
     def _run_train(device_value: str):
         model.train(
@@ -104,6 +108,7 @@ def main() -> None:
             epochs=args.epochs,
             imgsz=args.imgsz,
             batch=args.batch,
+            workers=max(0, int(args.workers)),
             device=device_value,
             project=str(root / args.project),
             name=args.name,
