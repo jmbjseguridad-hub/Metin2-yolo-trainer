@@ -30,6 +30,8 @@
       <button class="tab-btn" data-tab="etiquetado">Etiquetado</button>
       <button class="tab-btn" data-tab="entrenamiento">Entrenamiento</button>
       <button class="tab-btn" data-tab="visualizacion">Visualizacion</button>
+      <button class="tab-btn" data-tab="bot">Bot Mineria</button>
+      <button class="tab-btn" data-tab="fish">Bot Pesca</button>
       <button class="tab-btn" data-tab="ajustes">Ajustes</button>
     </nav>
 
@@ -198,6 +200,19 @@
             <div class="inline-actions">
               <button id="btn-label-prev" class="btn btn-soft" type="button">Anterior (P)</button>
               <button id="btn-label-next" class="btn btn-soft" type="button">Siguiente (N)</button>
+              <button id="btn-label-last-unlabeled" class="btn btn-soft" type="button">Ultima sin etiquetar</button>
+            </div>
+            <h3>Auto-etiquetado</h3>
+            <div class="autolabel-row">
+              <input id="autolabel-model" type="text" placeholder="Modelo .pt (auto: ultimo best.pt)" />
+              <label class="autolabel-conf-label">
+                <span>Conf</span>
+                <input id="autolabel-conf" type="number" min="0.01" max="0.99" step="0.05" value="0.30" />
+              </label>
+            </div>
+            <div class="inline-actions">
+              <button id="btn-autolabel" class="btn btn-primary" type="button">Auto-etiquetar</button>
+              <button id="btn-autolabel-all" class="btn btn-soft" type="button">Auto-etiquetar pendientes</button>
             </div>
             <textarea id="label-text-editor" class="text-block" spellcheck="false" placeholder="Cada linea: class x_center y_center width height"></textarea>
             <div class="inline-actions">
@@ -222,7 +237,7 @@
         </div>
 
         <div class="train-grid">
-          <label><span>Modelo</span><input id="train-model" type="text" value="yolo26n.pt" /></label>
+          <label><span>Modelo</span><input id="train-model" type="text" value="yolo11m.pt" /></label>
           <label><span>Epochs</span><input id="train-epochs" type="number" min="1" value="80" /></label>
           <label><span>Imgsz</span><input id="train-imgsz" type="number" min="64" value="1280" /></label>
           <label><span>Batch</span><input id="train-batch" type="number" value="32" /></label>
@@ -230,12 +245,33 @@
           <label><span>Project</span><input id="train-project" type="text" value="runs" /></label>
           <label><span>Nombre run</span><input id="train-name" type="text" value="metin2_veta_mineral" /></label>
         </div>
+        <details class="train-advanced">
+          <summary>Parametros avanzados (clasificacion)</summary>
+          <div class="train-grid">
+            <label title="Peso del loss de clasificacion. Subir = modelo se esfuerza mas en distinguir clases"><span>Cls weight</span><input id="train-cls" type="number" min="0.1" max="10" step="0.1" value="1.5" /></label>
+            <label title="Desactivar mosaic en las ultimas N epochs para afinar clasificacion"><span>Close mosaic</span><input id="train-close-mosaic" type="number" min="0" max="50" value="20" /></label>
+            <label title="Label smoothing para reducir sobreconfianza"><span>Label smooth</span><input id="train-label-smoothing" type="number" min="0" max="0.5" step="0.05" value="0.1" /></label>
+            <label title="Probabilidad de mixup augmentation"><span>Mixup</span><input id="train-mixup" type="number" min="0" max="1" step="0.05" value="0.15" /></label>
+            <label title="Probabilidad de copy-paste augmentation"><span>Copy-paste</span><input id="train-copy-paste" type="number" min="0" max="1" step="0.05" value="0.1" /></label>
+            <label title="Dropout para reducir overfitting"><span>Dropout</span><input id="train-dropout" type="number" min="0" max="0.5" step="0.05" value="0.1" /></label>
+          </div>
+        </details>
 
         <div class="train-status-row">
           <span id="train-status">Idle</span>
           <span id="train-eta">ETA --:--</span>
         </div>
         <div class="meter train-meter"><span id="train-meter-bar"></span></div>
+        <div class="train-metrics-grid">
+          <div class="tm-item"><span>Epoch</span><strong id="train-m-epoch">-</strong></div>
+          <div class="tm-item"><span>Box loss</span><strong id="train-m-box">-</strong></div>
+          <div class="tm-item"><span>Cls loss</span><strong id="train-m-cls">-</strong></div>
+          <div class="tm-item"><span>DFL loss</span><strong id="train-m-dfl">-</strong></div>
+          <div class="tm-item"><span>Precision</span><strong id="train-m-prec">-</strong></div>
+          <div class="tm-item"><span>Recall</span><strong id="train-m-rec">-</strong></div>
+          <div class="tm-item"><span>mAP50</span><strong id="train-m-map50">-</strong></div>
+          <div class="tm-item"><span>mAP50-95</span><strong id="train-m-map5095">-</strong></div>
+        </div>
         <pre id="train-log" class="capture-log"></pre>
       </section>
     </section>
@@ -261,7 +297,7 @@
           </label>
           <label><span>Modelo .pt</span><input id="viz-model" type="text" value="" placeholder="auto: ultimo runs/*/weights/best.pt" /></label>
           <label><span>Confianza</span><input id="viz-conf" type="number" min="0.01" max="0.99" step="0.01" value="0.30" /></label>
-          <label><span>FPS</span><input id="viz-fps" type="number" min="1" max="30" step="1" value="8" /></label>
+          <label><span>FPS</span><input id="viz-fps" type="number" min="1" max="240" step="1" value="30" /></label>
         </div>
 
         <div class="train-status-row">
@@ -280,6 +316,114 @@
           <div class="canvas-wrap">
             <canvas id="viz-canvas" class="ui-canvas"></canvas>
           </div>
+        </div>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-bot">
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Bot de Mineria</h2>
+          <div class="topbar-actions">
+            <button id="btn-bot-refresh-procs" class="btn btn-soft">Refrescar procesos</button>
+            <button id="btn-bot-toggle" class="btn btn-success">INICIAR BOT</button>
+          </div>
+        </div>
+
+        <div class="viz-grid">
+          <label>
+            <span>Proceso Metin2</span>
+            <div class="dd" id="bot-proc-dd">
+              <button type="button" class="dd-btn" id="bot-proc-btn">(sin procesos)</button>
+              <div class="dd-menu" id="bot-proc-menu"></div>
+            </div>
+          </label>
+          <label><span>Modelo .pt</span><input id="bot-model" type="text" value="" placeholder="auto: ultimo best.pt" /></label>
+          <label><span>Confianza</span><input id="bot-conf" type="number" min="0.10" max="0.99" step="0.05" value="0.50" /></label>
+        </div>
+
+        <details class="train-advanced" open>
+          <summary>Configuracion del bot</summary>
+          <div class="train-grid">
+            <label title="Tecla para picar (por defecto Espacio)"><span>Tecla minar</span><input id="bot-mine-key" type="text" value="space" /></label>
+            <label title="Tecla para recoger items (por defecto Z)"><span>Tecla recoger</span><input id="bot-pick-key" type="text" value="z" /></label>
+            <label title="Segundos de espera tras dejar de picar antes de volver a pulsar"><span>Cooldown minar (s)</span><input id="bot-mine-cooldown" type="number" min="0.5" max="10" step="0.5" value="2.0" /></label>
+            <label title="Segundos entre pulsaciones de recoger"><span>Cooldown recoger (s)</span><input id="bot-pick-cooldown" type="number" min="0.5" max="10" step="0.5" value="2.0" /></label>
+            <label title="Cuantos frames analizar para tomar una decision (suavizado temporal)"><span>Ventana votos</span><input id="bot-vote-window" type="number" min="3" max="30" value="8" /></label>
+            <label title="Cuantos votos del mismo estado se necesitan para confirmar la transicion"><span>Umbral votos</span><input id="bot-vote-threshold" type="number" min="2" max="20" value="5" /></label>
+            <label title="Diferencia media de pixeles para detectar que la animacion de mineria PARO. Subir si el bot se queda en mining mucho tiempo"><span>Motion threshold</span><input id="bot-motion-threshold" type="number" min="1" max="50" step="1" value="8" /></label>
+          </div>
+        </details>
+
+        <div class="train-status-row">
+          <span id="bot-status">Idle</span>
+          <span id="bot-state-label">Estado: idle</span>
+        </div>
+
+        <div class="bot-state-indicator">
+          <div class="bot-state-dot" id="bot-dot-idle" data-label="Idle"></div>
+          <div class="bot-state-dot" id="bot-dot-mining" data-label="Minando"></div>
+          <div class="bot-state-dot" id="bot-dot-wait" data-label="Esperando"></div>
+          <div class="bot-state-dot" id="bot-dot-picking" data-label="Recogiendo"></div>
+        </div>
+
+        <pre id="bot-log" class="capture-log"></pre>
+
+        <div class="canvas-help">
+          Flujo: Idle → detecta veta + jugador idle → pulsa minar → Minando → deja de picar → espera → re-mina<br>
+          Si detecta item_dropped → Recogiendo → pulsa Z cada N seg hasta que no haya items
+        </div>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="tab-fish">
+      <section class="card tool-card">
+        <div class="section-head">
+          <h2>Bot de Pesca</h2>
+          <div class="topbar-actions">
+            <button id="btn-fish-refresh-procs" class="btn btn-soft">Refrescar procesos</button>
+            <button id="btn-fish-toggle" class="btn btn-success">INICIAR BOT</button>
+          </div>
+        </div>
+
+        <div class="viz-grid">
+          <label>
+            <span>Proceso Metin2</span>
+            <div class="dd" id="fish-proc-dd">
+              <button type="button" class="dd-btn" id="fish-proc-btn">(sin procesos)</button>
+              <div class="dd-menu" id="fish-proc-menu"></div>
+            </div>
+          </label>
+          <label><span>Modelo .pt</span><input id="fish-model" type="text" value="" placeholder="auto: ultimo best.pt" /></label>
+          <label><span>Confianza</span><input id="fish-conf" type="number" min="0.10" max="0.99" step="0.05" value="0.50" /></label>
+        </div>
+
+        <details class="train-advanced" open>
+          <summary>Configuracion de pesca</summary>
+          <div class="train-grid">
+            <label title="Tecla para poner cebo (por defecto F1)"><span>Tecla cebo</span><input id="fish-bait-key" type="text" value="f1" /></label>
+            <label title="Tecla para lanzar cana / pescar (por defecto Espacio)"><span>Tecla lanzar</span><input id="fish-cast-key" type="text" value="space" /></label>
+          </div>
+        </details>
+
+        <div class="train-status-row">
+          <span id="fish-status">Idle</span>
+          <span id="fish-state-label">Estado: idle</span>
+        </div>
+
+        <div class="bot-state-indicator">
+          <div class="bot-state-dot" id="fish-dot-idle" data-label="Idle"></div>
+          <div class="bot-state-dot" id="fish-dot-bait" data-label="Cebo"></div>
+          <div class="bot-state-dot" id="fish-dot-casting" data-label="Lanzando"></div>
+          <div class="bot-state-dot" id="fish-dot-waiting" data-label="Esperando"></div>
+          <div class="bot-state-dot" id="fish-dot-catching" data-label="Pescando"></div>
+        </div>
+
+        <pre id="fish-log" class="capture-log"></pre>
+
+        <div class="canvas-help">
+          Flujo: Cebo (F1) → espera 4-6s → Lanzar (Espacio) → espera picada →<br>
+          detecta catch_1/2/3 → icono desaparece → pulsa Espacio 1/2/3 veces → espera 4-6s → repite
         </div>
       </section>
     </section>

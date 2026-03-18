@@ -1,4 +1,5 @@
 import os
+import csv
 import re
 import shutil
 import subprocess
@@ -75,6 +76,13 @@ class WebBridge:
         self.train_eta_text = "--:--"
         self.train_started_at = None
         self.train_total_epochs = 0
+        self.train_last_epoch_seen = 0
+        self.train_eta_last_calc_epoch = -1
+        self.train_eta_base_seconds = None
+        self.train_eta_anchor_ts = None
+        self.train_project = "runs"
+        self.train_name = ""
+        self.train_run_dir = ""
         self.train_log_lock = threading.Lock()
         self.train_log_seq = 0
         self.train_logs = []
@@ -100,6 +108,27 @@ class WebBridge:
         self.viz_cfg_lock = threading.Lock()
         self.viz_conf_target = 0.30
         self.viz_fps_target = 8.0
+
+        # Mining bot state
+        self.bot_thread = None
+        self.bot_stop_event = threading.Event()
+        self.bot_running = False
+        self.bot_status = "Idle"
+        self.bot_log_lock = threading.Lock()
+        self.bot_log_seq = 0
+        self.bot_logs = []
+        self.bot_state = "idle"  # idle, mining, wait_respawn, picking
+        self.bot_motion_score = 0.0
+
+        # Fishing bot state
+        self.fish_thread = None
+        self.fish_stop_event = threading.Event()
+        self.fish_running = False
+        self.fish_status = "Idle"
+        self.fish_log_lock = threading.Lock()
+        self.fish_log_seq = 0
+        self.fish_logs = []
+        self.fish_state = "idle"  # idle, bait, casting, waiting, catching
 
     def ping(self):
         return {"ok": True, "time": datetime.now().strftime("%H:%M:%S")}
@@ -255,7 +284,7 @@ class WebBridge:
                 "total_images": len(rows),
                 "labeled_images": labeled,
                 "pending_images": max(0, len(rows) - labeled),
-                "items": rows[:300],
+                "items": rows,
                 "classes": self._read_classes(),
             }
         except Exception as exc:
@@ -405,7 +434,7 @@ class WebBridge:
             return {"ok": False, "error": f"No existe modelo: {weights}"}
 
         conf = max(0.01, min(0.99, conf))
-        fps = max(1.0, min(30.0, fps))
+        fps = max(1.0, min(240.0, fps))
 
         with self.viz_cfg_lock:
             self.viz_conf_target = float(conf)
@@ -432,7 +461,7 @@ class WebBridge:
                 if conf_raw is not None:
                     self.viz_conf_target = float(max(0.01, min(0.99, float(conf_raw))))
                 if fps_raw is not None:
-                    self.viz_fps_target = float(max(1.0, min(30.0, float(fps_raw))))
+                    self.viz_fps_target = float(max(1.0, min(240.0, float(fps_raw))))
                 current_conf = float(self.viz_conf_target)
                 current_fps = float(self.viz_fps_target)
             return {
@@ -530,13 +559,19 @@ class WebBridge:
 
         cfg = config or {}
         try:
-            model = str(cfg.get("model", "yolo26n.pt") or "yolo26n.pt").strip()
+            model = str(cfg.get("model", "yolo11m.pt") or "yolo11m.pt").strip()
             epochs = max(1, int(cfg.get("epochs", 80)))
             imgsz = max(64, int(cfg.get("imgsz", 1280)))
             batch = int(cfg.get("batch", 32))
             project = str(cfg.get("project", "runs") or "runs").strip()
             name = str(cfg.get("name", "metin2_veta_mineral") or "metin2_veta_mineral").strip()
             workers = int(cfg.get("workers", 0))
+            cls_weight = float(cfg.get("cls", 1.5))
+            close_mosaic = int(cfg.get("close_mosaic", 20))
+            label_smoothing = float(cfg.get("label_smoothing", 0.1))
+            mixup = float(cfg.get("mixup", 0.15))
+            copy_paste = float(cfg.get("copy_paste", 0.1))
+            dropout = float(cfg.get("dropout", 0.1))
         except Exception as exc:
             return {"ok": False, "error": f"Parametros invalidos: {exc}"}
 
@@ -566,7 +601,21 @@ class WebBridge:
             project,
             "--name",
             name,
+            "--cls",
+            str(cls_weight),
+            "--close-mosaic",
+            str(close_mosaic),
+            "--label-smoothing",
+            str(label_smoothing),
+            "--mixup",
+            str(mixup),
+            "--copy-paste",
+            str(copy_paste),
+            "--dropout",
+            str(dropout),
         ]
+        if True:  # cos_lr always enabled
+            cmd.append("--cos-lr")
 
         kwargs = {
             "cwd": str(self.project_root),
@@ -592,6 +641,13 @@ class WebBridge:
         self.train_eta_text = "estimando..."
         self.train_started_at = time.time()
         self.train_total_epochs = int(epochs)
+        self.train_last_epoch_seen = 0
+        self.train_eta_last_calc_epoch = -1
+        self.train_eta_base_seconds = None
+        self.train_eta_anchor_ts = None
+        self.train_project = str(project)
+        self.train_name = str(name)
+        self.train_run_dir = ""
         with self.train_log_lock:
             self.train_log_seq = 0
             self.train_logs = []
@@ -622,15 +678,177 @@ class WebBridge:
             current_seq = int(self.train_log_seq)
 
         running = bool(self.train_running and self.train_proc is not None and self.train_proc.poll() is None)
+        eta_text = str(self.train_eta_text)
+        if running and self.train_eta_base_seconds is not None and self.train_eta_anchor_ts is not None:
+            try:
+                elapsed = max(0.0, time.time() - float(self.train_eta_anchor_ts))
+                remain = max(0, int(round(float(self.train_eta_base_seconds) - elapsed)))
+                m = remain // 60
+                s = remain % 60
+                eta_text = f"{m:02d}:{s:02d}"
+            except Exception:
+                eta_text = str(self.train_eta_text)
+
         return {
             "ok": True,
             "running": running,
             "status": self.train_status,
             "progress": round(float(self.train_progress_pct), 1),
-            "eta": self.train_eta_text,
+            "eta": eta_text,
+            "metrics": self._read_train_metrics_snapshot(),
             "next_seq": current_seq,
             "lines": lines,
         }
+
+    def _read_train_metrics_snapshot(self):
+        try:
+            project = str(self.train_project or "runs").strip() or "runs"
+            name = str(self.train_name or "").strip()
+            if not name:
+                return {}
+
+            run_dir = Path(project)
+            if not run_dir.is_absolute():
+                run_dir = (self.project_root / run_dir).resolve()
+
+            # Resolve actual run folder created by Ultralytics (name, name2, name3, ...).
+            run_path = None
+            configured = str(self.train_run_dir or "").strip()
+            if configured:
+                p = Path(configured)
+                if p.exists() and p.is_dir():
+                    run_path = p
+
+            if run_path is None:
+                candidates = []
+                try:
+                    for child in run_dir.iterdir():
+                        if not child.is_dir():
+                            continue
+                        cname = str(child.name)
+                        if not (cname == name or cname.startswith(name)):
+                            continue
+                        c_csv = child / "results.csv"
+                        if not c_csv.exists():
+                            continue
+                        try:
+                            mtime = float(c_csv.stat().st_mtime)
+                        except Exception:
+                            mtime = 0.0
+                        candidates.append((mtime, child))
+                except Exception:
+                    candidates = []
+
+                if candidates:
+                    # Prefer run updated after this training started; fallback to latest csv mtime.
+                    start_ts = float(self.train_started_at or 0.0)
+                    recent = [item for item in candidates if item[0] >= max(0.0, start_ts - 10.0)]
+                    pool = recent if recent else candidates
+                    pool.sort(key=lambda t: t[0], reverse=True)
+                    run_path = pool[0][1]
+                    self.train_run_dir = str(run_path)
+
+            if run_path is None:
+                run_path = run_dir / name
+
+            csv_path = run_path / "results.csv"
+            if not csv_path.exists():
+                return {}
+
+            last_row = None
+            with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    if row:
+                        last_row = row
+
+            if not last_row:
+                return {}
+
+            def _pick_float(keys):
+                for key in keys:
+                    if key in last_row and str(last_row[key]).strip() != "":
+                        try:
+                            return float(last_row[key])
+                        except Exception:
+                            continue
+                return None
+
+            epoch_val = _pick_float(["epoch"])
+            metrics = {
+                "epoch": None if epoch_val is None else int(round(epoch_val)),
+                "box_loss": _pick_float(["train/box_loss", "box_loss"]),
+                "cls_loss": _pick_float(["train/cls_loss", "cls_loss"]),
+                "dfl_loss": _pick_float(["train/dfl_loss", "dfl_loss"]),
+                "precision": _pick_float(["metrics/precision(B)", "metrics/precision", "precision"]),
+                "recall": _pick_float(["metrics/recall(B)", "metrics/recall", "recall"]),
+                "map50": _pick_float(["metrics/mAP50(B)", "metrics/mAP50", "mAP50"]),
+                "map5095": _pick_float(["metrics/mAP50-95(B)", "metrics/mAP50-95", "mAP50-95"]),
+            }
+            return metrics
+        except Exception:
+            return {}
+
+    def auto_label_image(self, image_name: str, config: dict = None):
+        """Run YOLO inference on a raw labeling image and return boxes in label format."""
+        name = str(image_name or "").strip()
+        if not name:
+            return {"ok": False, "error": "Imagen invalida."}
+
+        img_path = self.project_root / "data" / "images" / "raw" / name
+        if not img_path.exists():
+            return {"ok": False, "error": f"No existe imagen: {name}"}
+
+        cfg = config or {}
+        model_raw = str(cfg.get("model", "") or "").strip()
+        try:
+            conf = float(cfg.get("conf", 0.30))
+        except Exception:
+            conf = 0.30
+        conf = max(0.01, min(0.99, conf))
+
+        # If no model specified, find latest best.pt
+        if not model_raw:
+            best = self.get_latest_best_model()
+            if not best.get("ok"):
+                return {"ok": False, "error": "No hay modelo. Entrena uno o selecciona un .pt."}
+            model_raw = best["path"]
+
+        model_path = Path(model_raw)
+        if not model_path.is_absolute():
+            model_path = (self.project_root / model_path).resolve()
+        if not model_path.exists():
+            return {"ok": False, "error": f"No existe modelo: {model_path}"}
+
+        try:
+            from ultralytics import YOLO
+            import torch
+
+            if self.predict_model_cache is None or self.predict_model_path != str(model_path):
+                self.predict_model_cache = YOLO(str(model_path))
+                self.predict_model_path = str(model_path)
+
+            device = 0 if torch.cuda.is_available() else "cpu"
+            results = self.predict_model_cache.predict(
+                source=str(img_path), conf=conf, device=device, verbose=False
+            )
+            r = results[0]
+            boxes_out = []
+            if r.boxes is not None and len(r.boxes) > 0:
+                xywhn = r.boxes.xywhn.cpu().tolist()
+                cls_ids = r.boxes.cls.cpu().tolist()
+                for (x, y, w, h), cls_id in zip(xywhn, cls_ids):
+                    boxes_out.append({
+                        "class_id": int(cls_id),
+                        "x": float(x),
+                        "y": float(y),
+                        "w": float(w),
+                        "h": float(h),
+                    })
+
+            return {"ok": True, "boxes": boxes_out, "model": str(model_path)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def run_image_inference(self, config: dict):
         cfg = config or {}
@@ -662,6 +880,11 @@ class WebBridge:
         try:
             from ultralytics import YOLO
             import numpy as np
+            try:
+                import torch
+                use_half = bool(torch.cuda.is_available())
+            except Exception:
+                use_half = False
             try:
                 import torch
                 use_half = bool(torch.cuda.is_available())
@@ -700,10 +923,17 @@ class WebBridge:
         tick_t0 = time.time()
         current_fps = 0.0
         proc_name = ""
+        iter_idx = 0
+        last_detections = 0
 
         try:
             from ultralytics import YOLO
             import numpy as np
+            try:
+                import torch
+                use_half = bool(torch.cuda.is_available())
+            except Exception:
+                use_half = False
 
             if self.predict_model_cache is None or self.predict_model_path != str(weights):
                 self.predict_model_cache = YOLO(str(weights))
@@ -715,6 +945,7 @@ class WebBridge:
             with mss.mss() as sct:
                 while not self.viz_stop_event.is_set():
                     loop_t0 = time.time()
+                    iter_idx += 1
 
                     with self.viz_cfg_lock:
                         conf_now = float(self.viz_conf_target)
@@ -743,25 +974,67 @@ class WebBridge:
                         new_h = max(64, int(round(h0 * scale)))
                         frame_pil = frame_pil.resize((new_w, new_h), Image.Resampling.BILINEAR)
 
-                    # Keep inference resolution conservative for real-time throughput.
-                    if max(frame_pil.size) > 768:
-                        scale2 = 768.0 / float(max(frame_pil.size))
+                    # Adapt quality to requested FPS so high-FPS targets stay responsive.
+                    if fps_now >= 120.0:
+                        infer_max_side = 512
+                        infer_imgsz = 384
+                        stream_max_side = 560
+                        stream_jpeg_quality = 70
+                        draw_labels = False
+                        infer_stride = 3
+                    elif fps_now >= 80.0:
+                        infer_max_side = 640
+                        infer_imgsz = 512
+                        stream_max_side = 680
+                        stream_jpeg_quality = 76
+                        draw_labels = False
+                        infer_stride = 2
+                    elif fps_now >= 50.0:
+                        infer_max_side = 720
+                        infer_imgsz = 576
+                        stream_max_side = 760
+                        stream_jpeg_quality = 80
+                        draw_labels = True
+                        infer_stride = 1
+                    else:
+                        infer_max_side = 768
+                        infer_imgsz = 640
+                        stream_max_side = 860
+                        stream_jpeg_quality = 82
+                        draw_labels = True
+                        infer_stride = 1
+
+                    if max(frame_pil.size) > infer_max_side:
+                        scale2 = float(infer_max_side) / float(max(frame_pil.size))
                         new_w2 = max(64, int(round(frame_pil.size[0] * scale2)))
                         new_h2 = max(64, int(round(frame_pil.size[1] * scale2)))
                         frame_pil = frame_pil.resize((new_w2, new_h2), Image.Resampling.BILINEAR)
 
-                    results = self.predict_model_cache.predict(
-                        source=frame_pil,
-                        conf=conf_now,
-                        verbose=False,
-                        imgsz=640,
-                        half=use_half,
-                    )
-                    plotted_pil = results[0].plot(labels=True, conf=True, pil=True)
-                    rgb = np.asarray(plotted_pil.convert("RGB"))
+                    run_infer = (iter_idx % max(1, int(infer_stride))) == 0
+                    if run_infer:
+                        results = self.predict_model_cache.predict(
+                            source=frame_pil,
+                            conf=conf_now,
+                            verbose=False,
+                            imgsz=infer_imgsz,
+                            half=use_half,
+                            device=0 if use_half else "cpu",
+                        )
+                        last_detections = int(len(getattr(results[0], "boxes", []) or []))
+                        if fps_now >= 80.0:
+                            rgb = np.asarray(frame_pil.convert("RGB"))
+                        else:
+                            plotted_pil = results[0].plot(labels=draw_labels, conf=draw_labels, pil=True)
+                            rgb = np.asarray(plotted_pil.convert("RGB"))
+                    else:
+                        rgb = np.asarray(frame_pil.convert("RGB"))
 
-                    data_url = self._rgb_array_to_data_url(np.asarray(rgb), max_side=860)
-                    detections = int(len(getattr(results[0], "boxes", []) or []))
+                    data_url = self._rgb_array_to_data_url(
+                        np.asarray(rgb),
+                        max_side=stream_max_side,
+                        quality=stream_jpeg_quality,
+                    )
+                    detections = int(last_detections)
 
                     frame_count += 1
                     elapsed = max(0.001, time.time() - tick_t0)
@@ -794,6 +1067,635 @@ class WebBridge:
             if not str(self.viz_status).lower().startswith("live error"):
                 self.viz_status = "Live detenido"
 
+    # ── Mining Bot ──────────────────────────────────────────────
+
+    def start_mining_bot(self, config: dict):
+        if self.bot_running:
+            return {"ok": False, "error": "El bot ya esta activo."}
+
+        cfg = config or {}
+        try:
+            pid = int(cfg.get("pid", 0))
+            weights_raw = str(cfg.get("weights", "") or "").strip()
+            conf = float(cfg.get("conf", 0.50))
+            pick_key = str(cfg.get("pick_key", "z") or "z").strip().lower()
+            mine_key = str(cfg.get("mine_key", "space") or "space").strip().lower()
+            mine_cooldown = float(cfg.get("mine_cooldown", 2.0))
+            pick_cooldown = float(cfg.get("pick_cooldown", 2.0))
+            vote_window = int(cfg.get("vote_window", 8))
+            vote_threshold = int(cfg.get("vote_threshold", 5))
+            motion_threshold = float(cfg.get("motion_threshold", 8.0))
+        except Exception as exc:
+            return {"ok": False, "error": f"Parametros invalidos: {exc}"}
+
+        if pid <= 0:
+            return {"ok": False, "error": "Debes elegir un proceso valido."}
+
+        if not weights_raw:
+            best = self.get_latest_best_model()
+            if not best.get("ok"):
+                return {"ok": False, "error": "No hay modelo. Entrena uno primero."}
+            weights_raw = best["path"]
+
+        weights = Path(weights_raw)
+        if not weights.is_absolute():
+            weights = (self.project_root / weights).resolve()
+        if not weights.exists():
+            return {"ok": False, "error": f"No existe modelo: {weights}"}
+
+        conf = max(0.10, min(0.99, conf))
+
+        self.bot_stop_event.clear()
+        self.bot_running = True
+        self.bot_status = "Iniciando bot..."
+        self.bot_state = "idle"
+        with self.bot_log_lock:
+            self.bot_logs = []
+            self.bot_log_seq = 0
+
+        self.bot_thread = threading.Thread(
+            target=self._bot_worker,
+            args=(pid, weights, conf, pick_key, mine_key,
+                  mine_cooldown, pick_cooldown, vote_window, vote_threshold,
+                  motion_threshold),
+            daemon=True,
+        )
+        self.bot_thread.start()
+        return {"ok": True}
+
+    def stop_mining_bot(self):
+        if not self.bot_running:
+            return {"ok": True, "already_stopped": True}
+        self.bot_stop_event.set()
+        return {"ok": True}
+
+    def poll_mining_bot(self, since_seq: int = 0):
+        try:
+            since = int(since_seq or 0)
+        except Exception:
+            since = 0
+        with self.bot_log_lock:
+            new_lines = [l for s, l in self.bot_logs if s > since]
+            seq = self.bot_log_seq
+        return {
+            "ok": True,
+            "running": bool(self.bot_running),
+            "status": str(self.bot_status),
+            "state": str(self.bot_state),
+            "motion": round(float(self.bot_motion_score), 1),
+            "seq": int(seq),
+            "lines": new_lines,
+        }
+
+    def _bot_log(self, msg: str):
+        with self.bot_log_lock:
+            self.bot_log_seq += 1
+            self.bot_logs.append((self.bot_log_seq, msg))
+            if len(self.bot_logs) > 500:
+                self.bot_logs = self.bot_logs[-300:]
+
+    def _send_key(self, key_name: str, hwnd=None):
+        """Send key press via SendInput (scan codes) + PostMessage fallback."""
+        import ctypes
+        from ctypes import wintypes
+
+        VK_MAP = {
+            "space": 0x20, "z": 0x5A, "x": 0x58, "c": 0x43,
+            "1": 0x31, "2": 0x32, "3": 0x33, "4": 0x34, "5": 0x35,
+            "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73,
+            "e": 0x45, "q": 0x51, "r": 0x52, "tab": 0x09,
+        }
+        vk = VK_MAP.get(key_name.lower(), 0)
+        if vk == 0:
+            self._bot_log(f"[KEY] tecla desconocida: {key_name}")
+            return
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        # Get hardware scan code
+        scan = user32.MapVirtualKeyW(vk, 0)  # MAPVK_VK_TO_VSC
+
+        # ── Method 1: PostMessage WM_KEYDOWN/WM_KEYUP (window-targeted) ──
+        if hwnd:
+            WM_KEYDOWN = 0x0100
+            WM_KEYUP = 0x0101
+            lparam_down = (scan << 16) | 1
+            lparam_up = (scan << 16) | 1 | (1 << 30) | (1 << 31)
+            user32.PostMessageW(hwnd, WM_KEYDOWN, vk, lparam_down)
+            time.sleep(0.06)
+            user32.PostMessageW(hwnd, WM_KEYUP, vk, lparam_up)
+            self._bot_log(f"[KEY] PostMessage {key_name.upper()} vk=0x{vk:02X} scan=0x{scan:02X} hwnd={hwnd}")
+
+        # ── Method 2: SendInput with scan codes (for DirectInput) ──
+        # Bring window to foreground using AttachThreadInput trick
+        if hwnd:
+            try:
+                fore_hwnd = user32.GetForegroundWindow()
+                fore_tid = user32.GetWindowThreadProcessId(fore_hwnd, None)
+                cur_tid = kernel32.GetCurrentThreadId()
+                if fore_tid != cur_tid:
+                    user32.AttachThreadInput(cur_tid, fore_tid, True)
+                user32.SetForegroundWindow(hwnd)
+                if fore_tid != cur_tid:
+                    user32.AttachThreadInput(cur_tid, fore_tid, False)
+            except Exception:
+                pass
+
+        KEYEVENTF_SCANCODE = 0x0008
+        KEYEVENTF_KEYUP = 0x0002
+
+        # Use keybd_event — simpler, avoids INPUT struct size issues
+        user32.keybd_event(vk, scan, KEYEVENTF_SCANCODE, 0)
+        time.sleep(0.06)
+        user32.keybd_event(vk, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0)
+
+    def _bot_worker(self, pid, weights, conf, pick_key, mine_key,
+                    mine_cooldown, pick_cooldown, vote_window, vote_threshold,
+                    motion_threshold=8.0):
+        import random
+        from collections import deque
+        try:
+            from ultralytics import YOLO
+            import torch
+            import numpy as np
+
+            if self.predict_model_cache is None or self.predict_model_path != str(weights):
+                self.predict_model_cache = YOLO(str(weights))
+                self.predict_model_path = str(weights)
+
+            device = 0 if torch.cuda.is_available() else "cpu"
+            classes = self._read_classes()
+
+            # Find class indices (only 3 classes now)
+            CLS_PLAYER = None
+            CLS_ORE = None
+            CLS_ITEM = None
+            for i, name in enumerate(classes):
+                nl = name.lower()
+                if nl == "player":
+                    CLS_PLAYER = i
+                elif nl in ("ore", "veta"):
+                    CLS_ORE = i
+                elif nl in ("item_dropped", "item", "drop"):
+                    CLS_ITEM = i
+
+            self._bot_log(f"Clases: player={CLS_PLAYER}, ore={CLS_ORE}, item={CLS_ITEM}")
+            self._bot_log(f"Conf={conf}, mine={mine_key}, pick={pick_key}")
+            self._bot_log(f"Motion threshold={motion_threshold}, ventana={vote_window}, umbral={vote_threshold}")
+
+            # Motion detection config
+            MOTION_THRESHOLD = float(motion_threshold)
+
+            # State machine
+            state = "idle"
+            last_mine_press = 0.0
+            prev_player_crop = None  # Previous frame's player region (numpy)
+            motion_buffer = deque(maxlen=vote_window)  # Motion score history
+            wait_respawn_start = 0.0
+            mine_press_time = 0.0  # When we last pressed the mine key
+            MIN_MINING_DURATION = max(mine_cooldown, 3.0)  # Assume mining lasts at least this long
+            next_pick_time = 0.0  # Next scheduled random Z press
+
+            hwnd = self._find_window_by_pid(pid)
+            proc_name = self._proc_name_by_pid(pid)
+            self.bot_status = f"Bot activo ({proc_name or pid})"
+            self._bot_log(f"Bot iniciado en {proc_name} (PID {pid})")
+
+            with mss.mss() as sct:
+                while not self.bot_stop_event.is_set():
+                    loop_t0 = time.time()
+
+                    # Capture window
+                    target = None
+                    if hwnd:
+                        target = self._get_window_rect(hwnd)
+                    if target is None:
+                        hwnd = self._find_window_by_pid(pid)
+                        if hwnd:
+                            target = self._get_window_rect(hwnd)
+                    if target is None:
+                        time.sleep(0.5)
+                        continue
+
+                    shot = sct.grab(target)
+                    frame_pil = Image.frombytes("RGB", shot.size, shot.rgb)
+                    frame_np = np.array(frame_pil)
+                    fw, fh = frame_pil.size
+
+                    # Downscale for inference only
+                    infer_frame = frame_pil
+                    if max(fh, fw) > 960:
+                        scale = 960.0 / float(max(fh, fw))
+                        infer_frame = frame_pil.resize(
+                            (max(64, int(fw * scale)), max(64, int(fh * scale))),
+                            Image.Resampling.BILINEAR,
+                        )
+
+                    results = self.predict_model_cache.predict(
+                        source=infer_frame, conf=conf, verbose=False,
+                        imgsz=640, device=device,
+                    )
+                    r = results[0]
+
+                    # Parse detections
+                    has_player = False
+                    has_item = False
+                    has_ore = False
+                    player_xyxy = None  # Pixel coords in original frame
+
+                    if r.boxes is not None and len(r.boxes) > 0:
+                        cls_ids = r.boxes.cls.cpu().tolist()
+                        # xyxy in inference-frame coords
+                        boxes_xyxy = r.boxes.xyxy.cpu().tolist()
+                        iw, ih = infer_frame.size
+                        sx = fw / iw  # scale back to original
+                        sy = fh / ih
+
+                        for cls_id, box in zip(cls_ids, boxes_xyxy):
+                            ci = int(cls_id)
+                            if ci == CLS_PLAYER:
+                                has_player = True
+                                # Scale box back to original frame coords
+                                player_xyxy = (
+                                    int(box[0] * sx), int(box[1] * sy),
+                                    int(box[2] * sx), int(box[3] * sy),
+                                )
+                            elif ci == CLS_ITEM:
+                                has_item = True
+                            elif ci == CLS_ORE:
+                                has_ore = True
+
+                    # ── Motion detection on player region ──
+                    motion_score = 0.0
+
+                    if has_player and player_xyxy is not None:
+                        x1, y1, x2, y2 = player_xyxy
+                        # Clamp to frame bounds
+                        x1 = max(0, x1)
+                        y1 = max(0, y1)
+                        x2 = min(fw, x2)
+                        y2 = min(fh, y2)
+
+                        if (x2 - x1) > 4 and (y2 - y1) > 4:
+                            # Crop player region from ORIGINAL resolution frame
+                            crop = frame_np[y1:y2, x1:x2].astype(np.float32)
+                            # Resize to fixed size for consistent comparison
+                            crop_h, crop_w = crop.shape[:2]
+                            target_h, target_w = 64, 48
+                            if crop_h != target_h or crop_w != target_w:
+                                crop_pil = Image.fromarray(crop.astype(np.uint8))
+                                crop_pil = crop_pil.resize((target_w, target_h), Image.Resampling.BILINEAR)
+                                crop = np.array(crop_pil, dtype=np.float32)
+
+                            if prev_player_crop is not None and prev_player_crop.shape == crop.shape:
+                                diff = np.abs(crop - prev_player_crop)
+                                motion_score = float(np.mean(diff))
+                            prev_player_crop = crop
+                    else:
+                        prev_player_crop = None
+
+                    motion_buffer.append(motion_score)
+                    self.bot_motion_score = motion_score
+
+                    now = time.time()
+                    prev_state = state
+
+                    # ── Random pick key press every 3-5 seconds while mining ──
+                    if state == "mining" and now >= next_pick_time:
+                        self._send_key(pick_key, hwnd)
+                        next_pick_time = now + random.uniform(3.0, 5.0)
+                        self._bot_log(f"Auto-{pick_key.upper()} (próximo en {next_pick_time - now:.1f}s)")
+
+                    # ── State machine transitions ──
+                    # Motion is used ONLY to detect when mining stops (not to detect start)
+                    if state == "idle":
+                        if has_ore and has_player and (now - last_mine_press > mine_cooldown):
+                            self._send_key(mine_key, hwnd)
+                            last_mine_press = now
+                            mine_press_time = now
+                            state = "mining"
+                            motion_buffer.clear()
+                            next_pick_time = now + random.uniform(3.0, 5.0)
+                            self._bot_log(f"Pulsando {mine_key.upper()} para minar")
+
+                    elif state == "mining":
+                        if (now - mine_press_time) >= MIN_MINING_DURATION:
+                            # Only check motion AFTER the minimum mining duration
+                            if len(motion_buffer) >= vote_threshold:
+                                low_count = sum(1 for m in list(motion_buffer)[-vote_threshold:] if m < MOTION_THRESHOLD)
+                                if low_count >= vote_threshold:
+                                    state = "wait_respawn"
+                                    wait_respawn_start = now
+                                    self._bot_log(f"Dejo de picar (motion={motion_score:.1f}) -> esperando respawn")
+
+                    elif state == "wait_respawn":
+                        if (now - wait_respawn_start) >= mine_cooldown:
+                            if has_ore and has_player and (now - last_mine_press > mine_cooldown):
+                                self._send_key(mine_key, hwnd)
+                                last_mine_press = now
+                                mine_press_time = now
+                                state = "mining"
+                                motion_buffer.clear()
+                                next_pick_time = now + random.uniform(3.0, 5.0)
+                                self._bot_log(f"Re-pulsando {mine_key.upper()} para minar")
+                            elif not has_ore:
+                                state = "idle"
+                                self._bot_log("No hay veta -> idle")
+
+                    self.bot_state = state
+                    if state != prev_state:
+                        self.bot_status = f"Bot: {state} ({proc_name})"
+
+                    # ~10 FPS for bot decisions
+                    dt = time.time() - loop_t0
+                    delay = max(0.0, 0.1 - dt)
+                    if delay > 0:
+                        time.sleep(delay)
+
+        except Exception as exc:
+            self.bot_status = f"Bot error: {exc}"
+            self._bot_log(f"ERROR: {exc}")
+        finally:
+            self.bot_running = False
+            self.bot_state = "idle"
+            if not str(self.bot_status).lower().startswith("bot error"):
+                self.bot_status = "Bot detenido"
+            self._bot_log("Bot detenido")
+
+    # ── Fishing Bot ──────────────────────────────────────────────
+
+    def start_fishing_bot(self, config: dict):
+        if self.fish_running:
+            return {"ok": False, "error": "El bot de pesca ya esta activo."}
+
+        cfg = config or {}
+        try:
+            pid = int(cfg.get("pid", 0))
+            weights_raw = str(cfg.get("weights", "") or "").strip()
+            conf = float(cfg.get("conf", 0.50))
+            bait_key = str(cfg.get("bait_key", "f1") or "f1").strip().lower()
+            cast_key = str(cfg.get("cast_key", "space") or "space").strip().lower()
+        except Exception as exc:
+            return {"ok": False, "error": f"Parametros invalidos: {exc}"}
+
+        if pid <= 0:
+            return {"ok": False, "error": "Debes elegir un proceso valido."}
+
+        if not weights_raw:
+            best = self.get_latest_best_model()
+            if not best.get("ok"):
+                return {"ok": False, "error": "No hay modelo. Entrena uno primero."}
+            weights_raw = best["path"]
+
+        weights = Path(weights_raw)
+        if not weights.is_absolute():
+            weights = (self.project_root / weights).resolve()
+        if not weights.exists():
+            return {"ok": False, "error": f"No existe modelo: {weights}"}
+
+        conf = max(0.10, min(0.99, conf))
+
+        self.fish_stop_event.clear()
+        self.fish_running = True
+        self.fish_status = "Iniciando bot de pesca..."
+        self.fish_state = "idle"
+        with self.fish_log_lock:
+            self.fish_logs = []
+            self.fish_log_seq = 0
+
+        self.fish_thread = threading.Thread(
+            target=self._fishing_bot_worker,
+            args=(pid, weights, conf, bait_key, cast_key),
+            daemon=True,
+        )
+        self.fish_thread.start()
+        return {"ok": True}
+
+    def stop_fishing_bot(self):
+        if not self.fish_running:
+            return {"ok": True, "already_stopped": True}
+        self.fish_stop_event.set()
+        return {"ok": True}
+
+    def poll_fishing_bot(self, since_seq: int = 0):
+        try:
+            since = int(since_seq or 0)
+        except Exception:
+            since = 0
+        with self.fish_log_lock:
+            new_lines = [l for s, l in self.fish_logs if s > since]
+            seq = self.fish_log_seq
+        return {
+            "ok": True,
+            "running": bool(self.fish_running),
+            "status": str(self.fish_status),
+            "state": str(self.fish_state),
+            "seq": int(seq),
+            "lines": new_lines,
+        }
+
+    def _fish_log(self, msg: str):
+        with self.fish_log_lock:
+            self.fish_log_seq += 1
+            self.fish_logs.append((self.fish_log_seq, msg))
+            if len(self.fish_logs) > 500:
+                self.fish_logs = self.fish_logs[-300:]
+
+    def _fishing_bot_worker(self, pid, weights, conf, bait_key, cast_key):
+        import random
+        try:
+            from ultralytics import YOLO
+            import torch
+            import numpy as np
+
+            if self.predict_model_cache is None or self.predict_model_path != str(weights):
+                self.predict_model_cache = YOLO(str(weights))
+                self.predict_model_path = str(weights)
+
+            device = 0 if torch.cuda.is_available() else "cpu"
+            classes = self._read_classes()
+
+            # Find catch class indices
+            CLS_CATCH_1 = None
+            CLS_CATCH_2 = None
+            CLS_CATCH_3 = None
+            for i, name in enumerate(classes):
+                nl = name.lower().strip()
+                if nl == "catch_1":
+                    CLS_CATCH_1 = i
+                elif nl == "catch_2":
+                    CLS_CATCH_2 = i
+                elif nl == "catch_3":
+                    CLS_CATCH_3 = i
+
+            self._fish_log(f"Clases: catch_1={CLS_CATCH_1}, catch_2={CLS_CATCH_2}, catch_3={CLS_CATCH_3}")
+            self._fish_log(f"Conf={conf}, cebo={bait_key}, lanzar={cast_key}")
+
+            hwnd = self._find_window_by_pid(pid)
+            proc_name = self._proc_name_by_pid(pid)
+            self.fish_status = f"Bot pesca activo ({proc_name or pid})"
+            self._fish_log(f"Bot pesca iniciado en {proc_name} (PID {pid})")
+
+            # State machine
+            state = "bait"  # Start by putting bait
+            catch_count = 0  # How many times to press space (1, 2, or 3)
+            icon_detected = False  # Whether we currently see a catch icon
+            icon_was_seen = False  # Whether we saw the icon at least once this cycle
+
+            with mss.mss() as sct:
+                while not self.fish_stop_event.is_set():
+                    loop_t0 = time.time()
+
+                    # ── BAIT state: press bait key, then wait and cast ──
+                    if state == "bait":
+                        self.fish_state = "bait"
+                        self._fish_log(f"Poniendo cebo ({bait_key.upper()})")
+                        self._send_key(bait_key, hwnd)
+                        # Wait random 4-6 seconds for bait animation
+                        wait_bait = random.uniform(4.0, 6.0)
+                        self._fish_log(f"Esperando {wait_bait:.1f}s para el cebo...")
+                        self._interruptible_sleep(wait_bait)
+                        if self.fish_stop_event.is_set():
+                            break
+
+                        state = "casting"
+                        continue
+
+                    # ── CASTING state: press space to start fishing ──
+                    if state == "casting":
+                        self.fish_state = "casting"
+                        # Random delay 1-2 seconds before casting
+                        cast_delay = random.uniform(1.0, 2.0)
+                        self._fish_log(f"Esperando {cast_delay:.2f}s antes de lanzar...")
+                        self._interruptible_sleep(cast_delay)
+                        if self.fish_stop_event.is_set():
+                            break
+
+                        self._fish_log(f"Lanzando cana ({cast_key.upper()})")
+                        self._send_key(cast_key, hwnd)
+                        state = "waiting"
+                        icon_was_seen = False
+                        catch_count = 0
+                        continue
+
+                    # ── WAITING state: detect catch icons via YOLO ──
+                    if state == "waiting":
+                        self.fish_state = "waiting"
+
+                        # Capture window
+                        target = None
+                        if hwnd:
+                            target = self._get_window_rect(hwnd)
+                        if target is None:
+                            hwnd = self._find_window_by_pid(pid)
+                            if hwnd:
+                                target = self._get_window_rect(hwnd)
+                        if target is None:
+                            time.sleep(0.5)
+                            continue
+
+                        shot = sct.grab(target)
+                        frame_pil = Image.frombytes("RGB", shot.size, shot.rgb)
+                        fw, fh = frame_pil.size
+
+                        # Downscale for inference
+                        infer_frame = frame_pil
+                        if max(fh, fw) > 960:
+                            scale = 960.0 / float(max(fh, fw))
+                            infer_frame = frame_pil.resize(
+                                (max(64, int(fw * scale)), max(64, int(fh * scale))),
+                                Image.Resampling.BILINEAR,
+                            )
+
+                        results = self.predict_model_cache.predict(
+                            source=infer_frame, conf=conf, verbose=False,
+                            imgsz=640, device=device,
+                        )
+                        r = results[0]
+
+                        # Check for catch icons
+                        icon_detected = False
+                        detected_catch = 0
+                        if r.boxes is not None and len(r.boxes) > 0:
+                            cls_ids = r.boxes.cls.cpu().tolist()
+                            for cls_id in cls_ids:
+                                ci = int(cls_id)
+                                if ci == CLS_CATCH_1:
+                                    icon_detected = True
+                                    detected_catch = 1
+                                elif ci == CLS_CATCH_2:
+                                    icon_detected = True
+                                    detected_catch = 2
+                                elif ci == CLS_CATCH_3:
+                                    icon_detected = True
+                                    detected_catch = 3
+
+                        if icon_detected:
+                            if not icon_was_seen:
+                                catch_count = detected_catch
+                                self._fish_log(f"Pez picando! Detectado catch_{catch_count}")
+                            icon_was_seen = True
+                        elif icon_was_seen and not icon_detected:
+                            # Icon disappeared → time to press space N times
+                            state = "catching"
+                            self._fish_log(f"Icono desaparecio -> pulsando {cast_key.upper()} x{catch_count}")
+                            continue
+
+                        # ~10 FPS
+                        dt = time.time() - loop_t0
+                        delay = max(0.0, 0.1 - dt)
+                        if delay > 0:
+                            time.sleep(delay)
+                        continue
+
+                    # ── CATCHING state: press space N times ──
+                    if state == "catching":
+                        self.fish_state = "catching"
+                        for i in range(catch_count):
+                            if self.fish_stop_event.is_set():
+                                break
+                            if i > 0:
+                                # Random delay 0-1500ms between presses
+                                between_delay = random.uniform(0.0, 1.5)
+                                self._fish_log(f"Esperando {between_delay:.2f}s entre pulsaciones...")
+                                self._interruptible_sleep(between_delay)
+                                if self.fish_stop_event.is_set():
+                                    break
+                            self._send_key(cast_key, hwnd)
+                            self._fish_log(f"Pulsando {cast_key.upper()} ({i+1}/{catch_count})")
+
+                        if self.fish_stop_event.is_set():
+                            break
+
+                        # Wait random 4-6 seconds before next bait
+                        post_wait = random.uniform(4.0, 6.0)
+                        self._fish_log(f"Pescado! Esperando {post_wait:.1f}s antes de poner cebo...")
+                        self._interruptible_sleep(post_wait)
+                        if self.fish_stop_event.is_set():
+                            break
+
+                        state = "bait"
+                        continue
+
+        except Exception as exc:
+            self.fish_status = f"Bot pesca error: {exc}"
+            self._fish_log(f"ERROR: {exc}")
+        finally:
+            self.fish_running = False
+            self.fish_state = "idle"
+            if not str(self.fish_status).lower().startswith("bot pesca error"):
+                self.fish_status = "Bot pesca detenido"
+            self._fish_log("Bot pesca detenido")
+
+    def _interruptible_sleep(self, seconds: float):
+        """Sleep that can be interrupted by fish_stop_event."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.fish_stop_event.is_set():
+                return
+            time.sleep(min(0.1, end - time.time()))
+
     def _proc_name_by_pid(self, pid: int) -> str:
         try:
             proc = psutil.Process(int(pid))
@@ -801,7 +1703,7 @@ class WebBridge:
         except Exception:
             return ""
 
-    def _rgb_array_to_data_url(self, rgb_array, max_side: int = 1280):
+    def _rgb_array_to_data_url(self, rgb_array, max_side: int = 1280, quality: int = 82):
         img = Image.fromarray(rgb_array.astype("uint8"), mode="RGB")
         width, height = img.size
         longest = max(width, height)
@@ -812,7 +1714,8 @@ class WebBridge:
             img = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
 
         buff = io.BytesIO()
-        img.save(buff, format="JPEG", quality=82, optimize=True)
+        q = max(45, min(95, int(quality)))
+        img.save(buff, format="JPEG", quality=q, optimize=True)
         encoded = base64.b64encode(buff.getvalue()).decode("ascii")
         return f"data:image/jpeg;base64,{encoded}"
 
@@ -961,17 +1864,33 @@ class WebBridge:
             if total <= 0 or cur < 0:
                 return
 
+            if cur > self.train_last_epoch_seen:
+                self.train_last_epoch_seen = cur
+
             pct = max(0.0, min(100.0, (cur / total) * 100.0))
             self.train_progress_pct = pct
-            if self.train_started_at is not None and pct > 0.1:
+
+            # Recalculate ETA only every 3 epochs (plus first and last), then let poll() countdown in real time.
+            should_recalc_eta = (
+                (cur <= 1)
+                or (cur >= total)
+                or ((cur % 3) == 0)
+            ) and (cur != self.train_eta_last_calc_epoch)
+
+            if should_recalc_eta and self.train_started_at is not None and pct > 0.1:
                 elapsed = max(0.0, time.time() - float(self.train_started_at))
                 remain = max(0.0, elapsed * (100.0 - pct) / pct)
                 rem_s = int(round(remain))
                 m = rem_s // 60
                 s = rem_s % 60
                 self.train_eta_text = f"{m:02d}:{s:02d}"
+                self.train_eta_base_seconds = int(rem_s)
+                self.train_eta_anchor_ts = time.time()
+                self.train_eta_last_calc_epoch = int(cur)
             if cur >= total:
                 self.train_eta_text = "00:00"
+                self.train_eta_base_seconds = 0
+                self.train_eta_anchor_ts = time.time()
         except Exception:
             return
 
@@ -1086,7 +2005,6 @@ class WebBridge:
 
     def _capture_worker(self, pid: int, width: int, height: int, key_name: str, output_dir: Path):
         saved = 0
-        key_was_down = False
         next_allowed_at = 0.0
         hwnd = None
 
@@ -1107,7 +2025,8 @@ class WebBridge:
 
                     now = time.time()
                     key_down = self._is_capture_key_down(key_name)
-                    if key_down and (not key_was_down) and now >= next_allowed_at:
+                    # Allow held-key capture with cooldown; edge-only detection can be missed in some games.
+                    if key_down and now >= next_allowed_at:
                         shot = sct.grab(target)
                         image = Image.frombytes("RGB", shot.size, shot.rgb)
                         image = image.resize((width, height), Image.Resampling.BILINEAR)
@@ -1117,10 +2036,8 @@ class WebBridge:
                         self.capture_idx += 1
                         saved += 1
                         self.capture_saved = int(saved)
-                        next_allowed_at = now + 0.18
+                        next_allowed_at = now + 0.22
                         self._append_capture_log(f"[CAPTURE] +1 -> {out_path.name}\n")
-
-                    key_was_down = key_down
                     time.sleep(0.01)
         except Exception as exc:
             self._append_capture_log(f"[CAPTURE] ERROR: {exc}\n")
@@ -1188,7 +2105,27 @@ class WebBridge:
                 keys = [VK_SPACE]
             else:
                 keys = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT]
-            return any(bool(user32.GetAsyncKeyState(vk) & 0x8000) for vk in keys)
+
+            # 1) Primary global check
+            if any(bool(user32.GetAsyncKeyState(vk) & 0x8000) for vk in keys):
+                return True
+
+            # 2) Fallback check that can behave better on some window/input stacks
+            if any(bool(user32.GetKeyState(vk) & 0x8000) for vk in keys):
+                return True
+
+            # 3) Optional python-level hook fallback if available
+            try:
+                import keyboard  # type: ignore
+                if key_name == "Alt":
+                    return bool(keyboard.is_pressed("alt"))
+                if key_name == "Ctrl":
+                    return bool(keyboard.is_pressed("ctrl"))
+                if key_name == "Space":
+                    return bool(keyboard.is_pressed("space"))
+                return bool(keyboard.is_pressed("shift"))
+            except Exception:
+                return False
         except Exception:
             return False
 

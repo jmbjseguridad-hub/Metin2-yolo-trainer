@@ -34,10 +34,15 @@ let vizStreamSeq = 0;
 let vizProcItems = [];
 let vizProcValue = "";
 let vizPollBusy = false;
+let vizAutoModelPath = "";
 
 let labelCanvasEdit = null;
 let labelUndoStack = [];
 let labelRedoStack = [];
+let labelCanvasHoverBox = -1;
+let labelCanvasHoverHandle = "";
+let labelNavBusy = false;
+let labelLoadToken = 0;
 
 function setText(id, text) {
   const el = document.getElementById(id);
@@ -60,12 +65,20 @@ function pctColor(value) {
   return "#2fd18b";
 }
 
-function setMeter(barId, pct) {
+function progressColor(value) {
+  if (value == null || Number.isNaN(value)) return "#56a1ff";
+  if (value >= 100) return "#2fd18b";
+  if (value >= 70) return "#39d98a";
+  if (value >= 35) return "#4ab6ff";
+  return "#56a1ff";
+}
+
+function setMeter(barId, pct, mode = "alert") {
   const el = document.getElementById(barId);
   if (!el) return;
   const safe = Math.max(0, Math.min(100, Number(pct || 0)));
   el.style.width = `${safe}%`;
-  el.style.background = pctColor(safe);
+  el.style.background = mode === "progress" ? progressColor(safe) : pctColor(safe);
 }
 
 function runBadge(hasBest) {
@@ -257,6 +270,50 @@ function refreshLabelClassSelector(classes) {
   select.value = String(labelCanvasSelectedClass);
 }
 
+function syncLabelCountersForItem(imageName, nextLabeled) {
+  if (!Array.isArray(labelImageItems) || !imageName) return;
+  const row = labelImageItems.find((x) => String(x.image || "") === String(imageName));
+  if (!row) return;
+
+  const prev = !!row.labeled;
+  const next = !!nextLabeled;
+  if (prev === next) return;
+
+  row.labeled = next;
+
+  const totalEl = document.getElementById("label-total");
+  const doneEl = document.getElementById("label-done");
+  const pendingEl = document.getElementById("label-pending");
+  if (!doneEl || !pendingEl) return;
+
+  const total = Math.max(0, Number(totalEl?.textContent || 0) || 0);
+  let done = Math.max(0, Number(doneEl.textContent || 0) || 0);
+  let pending = Math.max(0, Number(pendingEl.textContent || 0) || 0);
+
+  if (next) {
+    done += 1;
+    pending = Math.max(0, pending - 1);
+  } else {
+    done = Math.max(0, done - 1);
+    pending += 1;
+  }
+
+  // Keep sanity if counters drifted.
+  if (total > 0 && done + pending !== total) {
+    pending = Math.max(0, total - done);
+  }
+
+  doneEl.textContent = String(done);
+  pendingEl.textContent = String(pending);
+}
+
+function syncCurrentLabelCountersFromBoxes() {
+  if (!labelImageValue) return;
+  const hasLabels = Array.isArray(labelCanvasBoxes) && labelCanvasBoxes.length > 0;
+  syncLabelCountersForItem(labelImageValue, hasLabels);
+  renderLabelImageDropdown();
+}
+
 function getLabelClasses() {
   const classesTxt = document.getElementById("classes-editor")?.value || "";
   return classesTxt.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
@@ -317,13 +374,33 @@ function normBoxToCanvasRect(b) {
 }
 
 function hitTestLabelBoxes(px, py) {
+  let best = -1;
+  let bestArea = Number.POSITIVE_INFINITY;
   for (let i = labelCanvasBoxes.length - 1; i >= 0; i -= 1) {
     const rc = normBoxToCanvasRect(labelCanvasBoxes[i]);
-    if (px >= rc.x && py >= rc.y && px <= rc.x + rc.w && py <= rc.y + rc.h) {
-      return i;
+    if (px < rc.x || py < rc.y || px > rc.x + rc.w || py > rc.y + rc.h) continue;
+    const area = Math.max(1, rc.w * rc.h);
+    if (area < bestArea || (Math.abs(area - bestArea) < 0.01 && i > best)) {
+      best = i;
+      bestArea = area;
     }
   }
-  return -1;
+  return best;
+}
+
+function getSelectedDeleteRect() {
+  if (labelCanvasSelectedBox < 0 || labelCanvasSelectedBox >= labelCanvasBoxes.length) return null;
+  const rc = normBoxToCanvasRect(labelCanvasBoxes[labelCanvasSelectedBox]);
+  const size = 18;
+  const x = rc.x + rc.w - (size * 0.5);
+  const y = Math.max(2, rc.y - size - 6);
+  return { x, y, w: size, h: size };
+}
+
+function isOverSelectedDelete(px, py) {
+  const r = getSelectedDeleteRect();
+  if (!r) return false;
+  return px >= r.x && py >= r.y && px <= (r.x + r.w) && py <= (r.y + r.h);
 }
 
 function boxToRectNorm(b) {
@@ -367,7 +444,6 @@ function getResizeHandleAt(index, px, py) {
   if (near(rc.x + rc.w / 2, rc.y + rc.h)) return "s";
   if (near(rc.x, rc.y + rc.h)) return "sw";
   if (near(rc.x, rc.y + rc.h / 2)) return "w";
-  if (px >= rc.x && py >= rc.y && px <= rc.x + rc.w && py <= rc.y + rc.h) return "move";
   return "";
 }
 
@@ -389,23 +465,48 @@ function cursorForHandle(handle) {
 function updateLabelCanvasCursor(px, py) {
   const canvas = document.getElementById("label-canvas");
   if (!canvas) return;
+  const prevHoverBox = labelCanvasHoverBox;
+  const prevHoverHandle = labelCanvasHoverHandle;
+  labelCanvasHoverBox = -1;
+  labelCanvasHoverHandle = "";
+
+  const syncHoverRender = () => {
+    if (prevHoverBox !== labelCanvasHoverBox || prevHoverHandle !== labelCanvasHoverHandle) {
+      renderLabelCanvas();
+    }
+  };
+
   if (labelCanvasPan) {
     canvas.style.cursor = "grabbing";
+    syncHoverRender();
     return;
   }
   if (labelCanvasEdit) {
     canvas.style.cursor = cursorForHandle(labelCanvasEdit.handle);
+    syncHoverRender();
     return;
   }
   if (!labelCanvasImage) {
     canvas.style.cursor = "crosshair";
+    syncHoverRender();
+    return;
+  }
+
+  if (isOverSelectedDelete(px, py)) {
+    labelCanvasHoverBox = labelCanvasSelectedBox;
+    labelCanvasHoverHandle = "delete";
+    canvas.style.cursor = "pointer";
+    syncHoverRender();
     return;
   }
 
   if (labelCanvasSelectedBox >= 0) {
     const h = getResizeHandleAt(labelCanvasSelectedBox, px, py);
     if (h) {
+      labelCanvasHoverBox = labelCanvasSelectedBox;
+      labelCanvasHoverHandle = h;
       canvas.style.cursor = cursorForHandle(h);
+      syncHoverRender();
       return;
     }
   }
@@ -413,10 +514,14 @@ function updateLabelCanvasCursor(px, py) {
   const hit = hitTestLabelBoxes(px, py);
   if (hit >= 0) {
     const h2 = getResizeHandleAt(hit, px, py);
-    canvas.style.cursor = cursorForHandle(h2 || "move");
+    labelCanvasHoverBox = hit;
+    labelCanvasHoverHandle = h2 || "";
+    canvas.style.cursor = h2 ? cursorForHandle(h2) : "pointer";
+    syncHoverRender();
     return;
   }
   canvas.style.cursor = "crosshair";
+  syncHoverRender();
 }
 
 function pushLabelHistory() {
@@ -467,16 +572,88 @@ function isLabelTabActive() {
   return String(active?.getAttribute('data-tab') || '') === 'etiquetado';
 }
 
-function stepLabelImage(delta) {
+async function autosaveCurrentLabelBoxes({ silent = true } = {}) {
+  if (!labelImageValue || !window.pywebview?.api) return true;
+  try {
+    const res = await window.pywebview.api.save_label_boxes(labelImageValue, labelCanvasBoxes || []);
+    if (!res?.ok) {
+      setText("status-text", `No se pudo autoguardar ${labelImageValue}: ${res?.error || "error"}`);
+      return false;
+    }
+
+    const editor = document.getElementById("label-text-editor");
+    if (editor) editor.value = String(res.text || "").trim();
+
+    // Keep overview badges + counters in sync without full refresh.
+    const savedHasLabels = String(res.text || "").trim().length > 0;
+    syncLabelCountersForItem(labelImageValue, savedHasLabels);
+    renderLabelImageDropdown();
+    if (!silent) {
+      setText("status-text", `Autoguardado: ${labelImageValue}`);
+    }
+    return true;
+  } catch (err) {
+    setText("status-text", `Error autoguardando ${labelImageValue}: ${String(err)}`);
+    return false;
+  }
+}
+
+async function stepLabelImage(delta) {
+  if (labelNavBusy) return;
   if (!Array.isArray(labelImageItems) || !labelImageItems.length) return;
   const names = labelImageItems.map((x) => String(x.image || "")).filter(Boolean);
   if (!names.length) return;
-  let idx = names.indexOf(String(labelImageValue || ""));
-  if (idx < 0) idx = 0;
-  idx = Math.max(0, Math.min(names.length - 1, idx + Number(delta || 0)));
-  labelImageValue = names[idx];
-  renderLabelImageDropdown();
-  void loadLabelCanvasPayload();
+
+  labelNavBusy = true;
+  try {
+    const ok = await autosaveCurrentLabelBoxes({ silent: true });
+    if (!ok) return;
+
+    let idx = names.indexOf(String(labelImageValue || ""));
+    if (idx < 0) idx = 0;
+    const len = names.length;
+    const step = Number(delta || 0);
+    idx = (((idx + step) % len) + len) % len;
+    labelImageValue = names[idx];
+    renderLabelImageDropdown();
+    await loadLabelCanvasPayload();
+  } finally {
+    labelNavBusy = false;
+  }
+}
+
+async function jumpToLastUnlabeledImage() {
+  if (labelNavBusy) return;
+  if (!Array.isArray(labelImageItems) || !labelImageItems.length) return;
+
+  let target = "";
+  for (let i = labelImageItems.length - 1; i >= 0; i -= 1) {
+    const row = labelImageItems[i] || {};
+    if (!row.labeled) {
+      target = String(row.image || "");
+      break;
+    }
+  }
+
+  if (!target) {
+    setText("status-text", "No hay imagenes pendientes de etiquetar");
+    return;
+  }
+  if (target === labelImageValue) {
+    setText("status-text", "Ya estas en la ultima imagen sin etiquetar");
+    return;
+  }
+
+  labelNavBusy = true;
+  try {
+    const ok = await autosaveCurrentLabelBoxes({ silent: true });
+    if (!ok) return;
+    labelImageValue = target;
+    renderLabelImageDropdown();
+    await loadLabelCanvasPayload();
+  } finally {
+    labelNavBusy = false;
+  }
 }
 
 function nextLabelClass() {
@@ -538,11 +715,14 @@ function renderLabelCanvas() {
   all.forEach((b, idx) => {
     const isDraft = !!labelCanvasDrawing && idx === all.length - 1;
     const isSelected = !isDraft && idx === labelCanvasSelectedBox;
+    const isHover = !isDraft && idx === labelCanvasHoverBox && !isSelected;
     const rc = normBoxToCanvasRect(b);
 
-    ctx.lineWidth = isSelected ? 3 : (isDraft ? 2 : 2.2);
-    ctx.strokeStyle = isSelected ? "#58b8ff" : (isDraft ? "#ffd873" : "#2fd18b");
-    ctx.fillStyle = isSelected ? "rgba(88,184,255,0.17)" : (isDraft ? "rgba(255,216,115,0.16)" : "rgba(47,209,139,0.14)");
+    ctx.lineWidth = isSelected ? 3 : (isHover ? 2.8 : (isDraft ? 2 : 2.2));
+    ctx.strokeStyle = isSelected ? "#58b8ff" : (isHover ? "#ffbf47" : (isDraft ? "#ffd873" : "#2fd18b"));
+    ctx.fillStyle = isSelected
+      ? "rgba(88,184,255,0.17)"
+      : (isHover ? "rgba(255,191,71,0.18)" : (isDraft ? "rgba(255,216,115,0.16)" : "rgba(47,209,139,0.14)"));
     ctx.fillRect(rc.x, rc.y, rc.w, rc.h);
     ctx.strokeRect(rc.x, rc.y, rc.w, rc.h);
 
@@ -576,6 +756,23 @@ function renderLabelCanvas() {
         ctx.lineWidth = 1.4;
         ctx.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2);
       });
+
+      const del = getSelectedDeleteRect();
+      if (del) {
+        ctx.fillStyle = labelCanvasHoverHandle === "delete" ? "#d94848" : "#b62f2f";
+        ctx.fillRect(del.x, del.y, del.w, del.h);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(del.x, del.y, del.w, del.h);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(del.x + 5, del.y + 5);
+        ctx.lineTo(del.x + del.w - 5, del.y + del.h - 5);
+        ctx.moveTo(del.x + del.w - 5, del.y + 5);
+        ctx.lineTo(del.x + 5, del.y + del.h - 5);
+        ctx.stroke();
+      }
     }
   });
 }
@@ -588,6 +785,59 @@ function activateTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `tab-${target}`);
   });
+
+  if (target === "visualizacion") {
+    void refreshVizLatestModel(false);
+  }
+  if (target === "etiquetado") {
+    void refreshAutoLabelModel();
+  }
+  if (target === "bot") {
+    void refreshBotLatestModel();
+    void refreshBotProcessList();
+  }
+  if (target === "fish") {
+    void refreshFishLatestModel();
+    void refreshFishProcessList();
+  }
+}
+
+async function refreshVizLatestModel(force = false) {
+  try {
+    const input = document.getElementById("viz-model");
+    if (!input || !window.pywebview?.api) return;
+
+    const current = String(input.value || "").trim();
+    const canAutoUpdate = force || !current || current === vizAutoModelPath;
+    if (!canAutoUpdate) return;
+
+    const mdl = await window.pywebview.api.get_latest_best_model();
+    if (!mdl?.ok || !mdl?.path) return;
+
+    const latest = String(mdl.path || "").trim();
+    if (!latest) return;
+    input.value = latest;
+    vizAutoModelPath = latest;
+  } catch (_err) {
+    // Non-fatal.
+  }
+}
+
+let autoLabelAutoModelPath = "";
+
+async function refreshAutoLabelModel() {
+  try {
+    const input = document.getElementById("autolabel-model");
+    if (!input || !window.pywebview?.api) return;
+    const current = String(input.value || "").trim();
+    if (current && current !== autoLabelAutoModelPath) return;
+    const mdl = await window.pywebview.api.get_latest_best_model();
+    if (!mdl?.ok || !mdl?.path) return;
+    const latest = String(mdl.path || "").trim();
+    if (!latest) return;
+    input.value = latest;
+    autoLabelAutoModelPath = latest;
+  } catch (_err) { }
 }
 
 function startClockTicker() {
@@ -878,6 +1128,12 @@ async function refreshProcessList() {
       vizProcItems = [];
       vizProcValue = "";
       renderVizProcDropdown();
+      botProcItems = [];
+      botProcValue = "";
+      renderBotProcDropdown();
+      fishProcItems = [];
+      fishProcValue = "";
+      renderFishProcDropdown();
       return;
     }
     captureProcItems = items;
@@ -888,6 +1144,16 @@ async function refreshProcessList() {
     vizProcItems = items.slice();
     vizProcValue = prevViz && vizProcItems.some((it) => String(it.pid) === String(prevViz)) ? String(prevViz) : String(vizProcItems[0].pid);
     renderVizProcDropdown();
+
+    const prevBot = botProcValue;
+    botProcItems = items.slice();
+    botProcValue = prevBot && botProcItems.some((it) => String(it.pid) === String(prevBot)) ? String(prevBot) : String(botProcItems[0].pid);
+    renderBotProcDropdown();
+
+    const prevFish = fishProcValue;
+    fishProcItems = items.slice();
+    fishProcValue = prevFish && fishProcItems.some((it) => String(it.pid) === String(prevFish)) ? String(prevFish) : String(fishProcItems[0].pid);
+    renderFishProcDropdown();
   } catch (err) {
     setText("status-text", `Error listando procesos: ${String(err)}`);
   }
@@ -970,16 +1236,40 @@ function renderLabelImageDropdown() {
     .join("");
 
   menu.querySelectorAll(".dd-item[data-img]").forEach((node) => {
-    node.addEventListener("click", () => {
-      labelImageValue = decodeURIComponent(String(node.getAttribute("data-img") || ""));
-      renderLabelImageDropdown();
-      closeAllDropdowns();
-      void loadLabelCanvasPayload();
+    node.addEventListener("click", async () => {
+      if (labelNavBusy) {
+        closeAllDropdowns();
+        return;
+      }
+      const nextName = decodeURIComponent(String(node.getAttribute("data-img") || ""));
+      if (!nextName || nextName === labelImageValue) {
+        closeAllDropdowns();
+        return;
+      }
+
+      labelNavBusy = true;
+      try {
+        const ok = await autosaveCurrentLabelBoxes({ silent: true });
+        if (!ok) {
+          closeAllDropdowns();
+          return;
+        }
+
+        labelImageValue = nextName;
+        renderLabelImageDropdown();
+        closeAllDropdowns();
+        await loadLabelCanvasPayload();
+      } finally {
+        labelNavBusy = false;
+      }
     });
   });
 }
 
 async function loadLabelCanvasPayload() {
+  const requestedImage = String(labelImageValue || "");
+  const loadToken = ++labelLoadToken;
+
   if (!labelImageValue) {
     labelCanvasImage = null;
     labelCanvasBoxes = [];
@@ -992,7 +1282,8 @@ async function loadLabelCanvasPayload() {
   }
 
   try {
-    const res = await window.pywebview.api.get_label_canvas_payload(labelImageValue);
+    const res = await window.pywebview.api.get_label_canvas_payload(requestedImage);
+    if (loadToken !== labelLoadToken || requestedImage !== String(labelImageValue || "")) return;
     if (!res?.ok) {
       setLabelCanvasMeta(`Canvas: ${res?.error || "error"}`);
       setCanvasEmpty("label-canvas", "No se pudo cargar imagen");
@@ -1001,6 +1292,7 @@ async function loadLabelCanvasPayload() {
 
     const img = new Image();
     img.onload = () => {
+      if (loadToken !== labelLoadToken || requestedImage !== String(labelImageValue || "")) return;
       labelCanvasImage = img;
       labelCanvasBoxes = Array.isArray(res.boxes) ? res.boxes : [];
       labelCanvasSelectedBox = -1;
@@ -1010,9 +1302,7 @@ async function loadLabelCanvasPayload() {
       setLabelCanvasMeta(`${res.image} | ${img.width}x${img.height} | cajas: ${labelCanvasBoxes.length}`);
 
       const txt = document.getElementById("label-text-editor");
-      if (txt && !txt.value.trim()) {
-        txt.value = yoloTextFromBoxes(labelCanvasBoxes);
-      }
+      if (txt) txt.value = yoloTextFromBoxes(labelCanvasBoxes);
     };
     img.onerror = () => {
       setCanvasEmpty("label-canvas", "Imagen no compatible");
@@ -1082,6 +1372,12 @@ function bindLabelCanvasInteractions() {
 
     if (ev.button !== 0) return;
 
+    if (isOverSelectedDelete(p.x, p.y)) {
+      deleteSelectedLabelBox();
+      updateLabelCanvasCursor(p.x, p.y);
+      return;
+    }
+
     if (labelCanvasSelectedBox >= 0) {
       const selectedHandle = getResizeHandleAt(labelCanvasSelectedBox, p.x, p.y);
       if (selectedHandle) {
@@ -1115,6 +1411,21 @@ function bindLabelCanvasInteractions() {
         labelCanvasEdit = {
           mode: handle === "move" ? "move" : "resize",
           handle,
+          index: hit,
+          startNorm: n,
+          origBox: { ...labelCanvasBoxes[hit] },
+        };
+        renderLabelCanvas();
+        updateLabelCanvasCursor(p.x, p.y);
+        return;
+      }
+
+      if (ev.shiftKey) {
+        const n = canvasPxToNormClamped(p.x, p.y);
+        pushLabelHistory();
+        labelCanvasEdit = {
+          mode: "move",
+          handle: "move",
           index: hit,
           startNorm: n,
           origBox: { ...labelCanvasBoxes[hit] },
@@ -1197,9 +1508,15 @@ function bindLabelCanvasInteractions() {
       return;
     }
 
-    if (!labelCanvasDrawing) return;
+    if (!labelCanvasDrawing) {
+      updateLabelCanvasCursor(p.x, p.y);
+      return;
+    }
     const n = canvasPxToNorm(p.x, p.y);
-    if (!n) return;
+    if (!n) {
+      updateLabelCanvasCursor(p.x, p.y);
+      return;
+    }
     labelCanvasDrawing.x1 = n.x;
     labelCanvasDrawing.y1 = n.y;
     renderLabelCanvas();
@@ -1232,6 +1549,7 @@ function bindLabelCanvasInteractions() {
       labelCanvasBoxes.push(box);
       labelCanvasSelectedBox = labelCanvasBoxes.length - 1;
       syncLabelTextFromBoxes();
+      syncCurrentLabelCountersFromBoxes();
     }
     renderLabelCanvas();
     setLabelCanvasMeta(`${labelImageValue} | cajas: ${labelCanvasBoxes.length}`);
@@ -1252,6 +1570,7 @@ function undoLabelBox() {
   labelCanvasBoxes.pop();
   labelCanvasSelectedBox = Math.min(labelCanvasSelectedBox, labelCanvasBoxes.length - 1);
   syncLabelTextFromBoxes();
+  syncCurrentLabelCountersFromBoxes();
   renderLabelCanvas();
   setLabelCanvasMeta(`${labelImageValue} | cajas: ${labelCanvasBoxes.length}`);
 }
@@ -1262,8 +1581,66 @@ function deleteSelectedLabelBox() {
   labelCanvasBoxes.splice(labelCanvasSelectedBox, 1);
   labelCanvasSelectedBox = Math.min(labelCanvasSelectedBox, labelCanvasBoxes.length - 1);
   syncLabelTextFromBoxes();
+  syncCurrentLabelCountersFromBoxes();
   renderLabelCanvas();
   setLabelCanvasMeta(`${labelImageValue} | cajas: ${labelCanvasBoxes.length}`);
+}
+
+async function autoLabelCurrent() {
+  if (!labelImageValue) {
+    setText("status-text", "Selecciona una imagen primero");
+    return;
+  }
+  const model = String(document.getElementById("autolabel-model")?.value || "").trim();
+  const conf = parseFloat(document.getElementById("autolabel-conf")?.value) || 0.30;
+  setText("status-text", "Auto-etiquetando...");
+  try {
+    const res = await window.pywebview.api.auto_label_image(labelImageValue, { model, conf });
+    if (!res?.ok) {
+      setText("status-text", `Auto-etiquetado error: ${res?.error || "error"}`);
+      return;
+    }
+    const newBoxes = Array.isArray(res.boxes) ? res.boxes : [];
+    if (newBoxes.length === 0) {
+      setText("status-text", "Auto-etiquetado: 0 detecciones");
+      return;
+    }
+    pushLabelHistory();
+    labelCanvasBoxes = labelCanvasBoxes.concat(newBoxes);
+    labelCanvasSelectedBox = -1;
+    syncLabelTextFromBoxes();
+    syncCurrentLabelCountersFromBoxes();
+    renderLabelCanvas();
+    setText("status-text", `Auto-etiquetado: +${newBoxes.length} cajas (${res.model || model})`);
+  } catch (err) {
+    setText("status-text", `Auto-etiquetado error: ${String(err)}`);
+  }
+}
+
+async function autoLabelAllPending() {
+  const pendingItems = labelImageItems.filter(it => !it.labeled);
+  if (pendingItems.length === 0) {
+    setText("status-text", "No hay imagenes pendientes");
+    return;
+  }
+  const model = String(document.getElementById("autolabel-model")?.value || "").trim();
+  const conf = parseFloat(document.getElementById("autolabel-conf")?.value) || 0.30;
+  let done = 0;
+  let failed = 0;
+  for (const item of pendingItems) {
+    setText("status-text", `Auto-etiquetando ${done + 1}/${pendingItems.length}...`);
+    try {
+      const res = await window.pywebview.api.auto_label_image(item.image, { model, conf });
+      if (res?.ok && Array.isArray(res.boxes) && res.boxes.length > 0) {
+        const saveRes = await window.pywebview.api.save_label_boxes(item.image, res.boxes);
+        if (saveRes?.ok) { done++; continue; }
+      }
+      failed++;
+    } catch { failed++; }
+  }
+  setText("status-text", `Auto-etiquetado masivo: ${done} etiquetadas, ${failed} sin detecciones`);
+  await refreshLabelingOverview();
+  if (labelImageValue) loadLabelCanvasPayload();
 }
 
 async function saveCanvasBoxes() {
@@ -1350,8 +1727,11 @@ function setVizLive(on) {
     vizLiveTimerId = null;
   }
   if (vizLiveEnabled) {
+    const fpsInput = Number(document.getElementById("viz-fps")?.value || 30);
+    const fpsSafe = Math.max(1, Math.min(240, fpsInput));
+    const pollMs = Math.max(10, Math.min(80, Math.floor(1000 / fpsSafe)));
     void refreshVizLiveFrame();
-    vizLiveTimerId = setInterval(refreshVizLiveFrame, 80);
+    vizLiveTimerId = setInterval(refreshVizLiveFrame, pollMs);
   }
 }
 
@@ -1422,12 +1802,8 @@ async function vizLiveToggle() {
     const pid = Number(vizProcValue || 0);
     let weights = String(document.getElementById("viz-model")?.value || "").trim();
     if (!weights) {
-      const mdl = await window.pywebview.api.get_latest_best_model();
-      if (mdl?.ok && mdl?.path) {
-        weights = String(mdl.path);
-        const input = document.getElementById("viz-model");
-        if (input) input.value = weights;
-      }
+      await refreshVizLatestModel(true);
+      weights = String(document.getElementById("viz-model")?.value || "").trim();
     }
     const conf = Number(document.getElementById("viz-conf")?.value || 0.30);
     const fps = Number(document.getElementById("viz-fps")?.value || 8);
@@ -1493,6 +1869,7 @@ async function loadSelectedLabelText() {
     if (editor) editor.value = String(res.text || "");
     labelCanvasBoxes = parseYoloText(String(res.text || ""));
     labelCanvasSelectedBox = -1;
+    syncCurrentLabelCountersFromBoxes();
     renderLabelCanvas();
     setText("status-text", `Label cargado: ${labelImageValue}`);
   } catch (err) {
@@ -1516,6 +1893,7 @@ async function saveSelectedLabelText() {
     setText("status-text", `Label guardado: ${labelImageValue}`);
     labelCanvasBoxes = parseYoloText(text);
     labelCanvasSelectedBox = -1;
+    syncCurrentLabelCountersFromBoxes();
     renderLabelCanvas();
     await refreshLabelingOverview();
   } catch (err) {
@@ -1555,6 +1933,296 @@ function appendTrainLog(text) {
   log.scrollTop = log.scrollHeight;
 }
 
+function setTrainMetric(id, value, digits = 4) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (value == null || Number.isNaN(Number(value))) {
+    el.textContent = "-";
+    return;
+  }
+  el.textContent = Number(value).toFixed(digits);
+}
+
+function renderTrainMetrics(metrics) {
+  const m = metrics || {};
+  const epochEl = document.getElementById("train-m-epoch");
+  if (epochEl) {
+    epochEl.textContent = (m.epoch == null || Number.isNaN(Number(m.epoch))) ? "-" : String(Math.max(0, Math.floor(Number(m.epoch))));
+  }
+  setTrainMetric("train-m-box", m.box_loss, 4);
+  setTrainMetric("train-m-cls", m.cls_loss, 4);
+  setTrainMetric("train-m-dfl", m.dfl_loss, 4);
+  setTrainMetric("train-m-prec", m.precision, 4);
+  setTrainMetric("train-m-rec", m.recall, 4);
+  setTrainMetric("train-m-map50", m.map50, 4);
+  setTrainMetric("train-m-map5095", m.map5095, 4);
+}
+
+// ── Mining Bot ──────────────────────────────────────────────────────────
+
+let botProcItems = [];
+let botProcValue = "";
+let botPollId = null;
+let botLogSeq = 0;
+
+function renderBotProcDropdown() {
+  const btn = document.getElementById("bot-proc-btn");
+  const menu = document.getElementById("bot-proc-menu");
+  if (!btn || !menu) return;
+  if (!Array.isArray(botProcItems) || botProcItems.length === 0) {
+    botProcValue = "";
+    btn.textContent = "(sin procesos)";
+    menu.innerHTML = '<button type="button" class="dd-item">(sin procesos)</button>';
+    return;
+  }
+  if (!botProcItems.some(x => String(x.pid) === String(botProcValue))) {
+    botProcValue = String(botProcItems[0].pid);
+  }
+  const selected = botProcItems.find(x => String(x.pid) === String(botProcValue));
+  btn.textContent = selected ? `${selected.name} (${selected.pid})` : "(sin procesos)";
+  menu.innerHTML = botProcItems
+    .map(it => {
+      const active = String(it.pid) === String(botProcValue) ? " active" : "";
+      return `<button type="button" class="dd-item${active}" data-pid="${it.pid}">${escapeHtml(it.name)} (${it.pid})</button>`;
+    }).join("");
+  menu.querySelectorAll(".dd-item[data-pid]").forEach(node => {
+    node.addEventListener("click", () => {
+      botProcValue = String(node.getAttribute("data-pid") || "");
+      renderBotProcDropdown();
+      closeAllDropdowns();
+    });
+  });
+}
+
+async function refreshBotProcessList() {
+  try {
+    await refreshProcessList();
+  } catch (_) {}
+}
+
+function botToggleButtonSetRunning(running) {
+  const btn = document.getElementById("btn-bot-toggle");
+  if (!btn) return;
+  btn.textContent = running ? "PARAR BOT" : "INICIAR BOT";
+  btn.classList.toggle("btn-danger", !!running);
+  btn.classList.toggle("btn-success", !running);
+}
+
+function updateBotStateDots(state) {
+  const map = { idle: "bot-dot-idle", mining: "bot-dot-mining", wait_respawn: "bot-dot-wait", picking: "bot-dot-picking" };
+  for (const [s, id] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("active", state === s);
+  }
+  setText("bot-state-label", `Estado: ${state}`);
+}
+
+async function pollBotStatus() {
+  try {
+    const res = await window.pywebview.api.poll_mining_bot(botLogSeq);
+    if (!res?.ok) return;
+    setText("bot-status", String(res.status || "Idle"));
+    botToggleButtonSetRunning(!!res.running);
+    updateBotStateDots(String(res.state || "idle"));
+    setText("bot-state-label", `Estado: ${res.state || "idle"} | Motion: ${res.motion ?? 0}`);
+    if (Array.isArray(res.lines) && res.lines.length > 0) {
+      const log = document.getElementById("bot-log");
+      if (log) {
+        const prev = log.textContent || "";
+        log.textContent = prev + (prev ? "\n" : "") + res.lines.join("\n");
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+    botLogSeq = Number(res.seq || botLogSeq);
+    if (!res.running && botPollId) {
+      clearInterval(botPollId);
+      botPollId = null;
+    }
+  } catch (_) {}
+}
+
+async function botToggle() {
+  try {
+    const current = await window.pywebview.api.poll_mining_bot(botLogSeq);
+    if (current?.running) {
+      await window.pywebview.api.stop_mining_bot();
+      setText("status-text", "Deteniendo bot...");
+      return;
+    }
+    const pid = Number(botProcValue || 0);
+    if (!pid) {
+      setText("status-text", "Selecciona un proceso de Metin2 primero");
+      return;
+    }
+    const payload = {
+      pid,
+      weights: String(document.getElementById("bot-model")?.value || ""),
+      conf: Number(document.getElementById("bot-conf")?.value || 0.50),
+      mine_key: String(document.getElementById("bot-mine-key")?.value || "space"),
+      pick_key: String(document.getElementById("bot-pick-key")?.value || "z"),
+      mine_cooldown: Number(document.getElementById("bot-mine-cooldown")?.value || 2.0),
+      pick_cooldown: Number(document.getElementById("bot-pick-cooldown")?.value || 2.0),
+      vote_window: Number(document.getElementById("bot-vote-window")?.value || 8),
+      vote_threshold: Number(document.getElementById("bot-vote-threshold")?.value || 5),
+      motion_threshold: Number(document.getElementById("bot-motion-threshold")?.value || 8),
+    };
+    const res = await window.pywebview.api.start_mining_bot(payload);
+    if (!res?.ok) {
+      setText("status-text", `No se pudo iniciar bot: ${res?.error || "error"}`);
+      return;
+    }
+    const log = document.getElementById("bot-log");
+    if (log) log.textContent = "";
+    botLogSeq = 0;
+    if (botPollId) clearInterval(botPollId);
+    botPollId = setInterval(pollBotStatus, 500);
+    setText("status-text", "Bot de mineria iniciado");
+  } catch (err) {
+    setText("status-text", `Error bot: ${String(err)}`);
+  }
+}
+
+async function refreshBotLatestModel() {
+  try {
+    const input = document.getElementById("bot-model");
+    if (!input || !window.pywebview?.api) return;
+    const current = String(input.value || "").trim();
+    if (current) return;
+    const mdl = await window.pywebview.api.get_latest_best_model();
+    if (mdl?.ok && mdl?.path) input.value = String(mdl.path);
+  } catch (_) {}
+}
+
+// ── Fishing Bot ──────────────────────────────────────────────────────────
+
+let fishProcItems = [];
+let fishProcValue = "";
+let fishPollId = null;
+let fishLogSeq = 0;
+
+function renderFishProcDropdown() {
+  const btn = document.getElementById("fish-proc-btn");
+  const menu = document.getElementById("fish-proc-menu");
+  if (!btn || !menu) return;
+  if (!Array.isArray(fishProcItems) || fishProcItems.length === 0) {
+    fishProcValue = "";
+    btn.textContent = "(sin procesos)";
+    menu.innerHTML = '<button type="button" class="dd-item">(sin procesos)</button>';
+    return;
+  }
+  if (!fishProcItems.some(x => String(x.pid) === String(fishProcValue))) {
+    fishProcValue = String(fishProcItems[0].pid);
+  }
+  const selected = fishProcItems.find(x => String(x.pid) === String(fishProcValue));
+  btn.textContent = selected ? `${selected.name} (${selected.pid})` : "(sin procesos)";
+  menu.innerHTML = fishProcItems
+    .map(it => {
+      const active = String(it.pid) === String(fishProcValue) ? " active" : "";
+      return `<button type="button" class="dd-item${active}" data-pid="${it.pid}">${escapeHtml(it.name)} (${it.pid})</button>`;
+    }).join("");
+  menu.querySelectorAll(".dd-item[data-pid]").forEach(node => {
+    node.addEventListener("click", () => {
+      fishProcValue = String(node.getAttribute("data-pid") || "");
+      renderFishProcDropdown();
+      closeAllDropdowns();
+    });
+  });
+}
+
+async function refreshFishProcessList() {
+  try {
+    await refreshProcessList();
+  } catch (_) {}
+}
+
+function fishToggleButtonSetRunning(running) {
+  const btn = document.getElementById("btn-fish-toggle");
+  if (!btn) return;
+  btn.textContent = running ? "PARAR BOT" : "INICIAR BOT";
+  btn.classList.toggle("btn-danger", !!running);
+  btn.classList.toggle("btn-success", !running);
+}
+
+function updateFishStateDots(state) {
+  const map = { idle: "fish-dot-idle", bait: "fish-dot-bait", casting: "fish-dot-casting", waiting: "fish-dot-waiting", catching: "fish-dot-catching" };
+  for (const [s, id] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("active", state === s);
+  }
+  setText("fish-state-label", `Estado: ${state}`);
+}
+
+async function pollFishStatus() {
+  try {
+    const res = await window.pywebview.api.poll_fishing_bot(fishLogSeq);
+    if (!res?.ok) return;
+    setText("fish-status", String(res.status || "Idle"));
+    fishToggleButtonSetRunning(!!res.running);
+    updateFishStateDots(String(res.state || "idle"));
+    setText("fish-state-label", `Estado: ${res.state || "idle"}`);
+    if (Array.isArray(res.lines) && res.lines.length > 0) {
+      const log = document.getElementById("fish-log");
+      if (log) {
+        const prev = log.textContent || "";
+        log.textContent = prev + (prev ? "\n" : "") + res.lines.join("\n");
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+    fishLogSeq = Number(res.seq || fishLogSeq);
+    if (!res.running && fishPollId) {
+      clearInterval(fishPollId);
+      fishPollId = null;
+    }
+  } catch (_) {}
+}
+
+async function fishToggle() {
+  try {
+    const current = await window.pywebview.api.poll_fishing_bot(fishLogSeq);
+    if (current?.running) {
+      await window.pywebview.api.stop_fishing_bot();
+      setText("status-text", "Deteniendo bot de pesca...");
+      return;
+    }
+    const pid = Number(fishProcValue || 0);
+    if (!pid) {
+      setText("status-text", "Selecciona un proceso de Metin2 primero");
+      return;
+    }
+    const payload = {
+      pid,
+      weights: String(document.getElementById("fish-model")?.value || ""),
+      conf: Number(document.getElementById("fish-conf")?.value || 0.50),
+      bait_key: String(document.getElementById("fish-bait-key")?.value || "f1"),
+      cast_key: String(document.getElementById("fish-cast-key")?.value || "space"),
+    };
+    const res = await window.pywebview.api.start_fishing_bot(payload);
+    if (!res?.ok) {
+      setText("status-text", `No se pudo iniciar bot pesca: ${res?.error || "error"}`);
+      return;
+    }
+    const log = document.getElementById("fish-log");
+    if (log) log.textContent = "";
+    fishLogSeq = 0;
+    if (fishPollId) clearInterval(fishPollId);
+    fishPollId = setInterval(pollFishStatus, 500);
+    setText("status-text", "Bot de pesca iniciado");
+  } catch (err) {
+    setText("status-text", `Error bot pesca: ${String(err)}`);
+  }
+}
+
+async function refreshFishLatestModel() {
+  try {
+    const input = document.getElementById("fish-model");
+    if (!input || !window.pywebview?.api) return;
+    const current = String(input.value || "").trim();
+    if (current) return;
+    const mdl = await window.pywebview.api.get_latest_best_model();
+    if (mdl?.ok && mdl?.path) input.value = String(mdl.path);
+  } catch (_) {}
+}
+
 async function trainToggle() {
   try {
     const current = await window.pywebview.api.poll_training_log(trainLogSeq);
@@ -1576,6 +2244,12 @@ async function trainToggle() {
       workers: Number(document.getElementById("train-workers")?.value || 0),
       project: String(document.getElementById("train-project")?.value || "runs"),
       name: String(document.getElementById("train-name")?.value || "metin2_veta_mineral"),
+      cls: Number(document.getElementById("train-cls")?.value || 1.5),
+      close_mosaic: Number(document.getElementById("train-close-mosaic")?.value || 20),
+      label_smoothing: Number(document.getElementById("train-label-smoothing")?.value || 0.1),
+      mixup: Number(document.getElementById("train-mixup")?.value || 0.15),
+      copy_paste: Number(document.getElementById("train-copy-paste")?.value || 0.1),
+      dropout: Number(document.getElementById("train-dropout")?.value || 0.1),
     };
 
     const res = await window.pywebview.api.start_training(payload);
@@ -1586,6 +2260,7 @@ async function trainToggle() {
     const log = document.getElementById("train-log");
     if (log) log.textContent = "";
     trainLogSeq = 0;
+    renderTrainMetrics({});
     setText("status-text", "Entrenamiento iniciado");
     trainButtonSetRunning(true);
   } catch (err) {
@@ -1619,9 +2294,10 @@ async function pollTraining() {
     trainLogSeq = Number(res.next_seq || trainLogSeq || 0);
 
     const pct = Number(res.progress || 0);
-    setMeter("train-meter-bar", pct);
+    setMeter("train-meter-bar", pct, "progress");
     setText("train-status", String(res.status || "Idle"));
     setText("train-eta", `ETA ${String(res.eta || "--:--")}`);
+    renderTrainMetrics(res.metrics || {});
     trainButtonSetRunning(!!res.running);
   } catch (err) {
     setText("status-text", `Error polling train: ${String(err)}`);
@@ -1655,6 +2331,7 @@ window.addEventListener("pywebviewready", async () => {
   document.getElementById("btn-label-open-tk")?.addEventListener("click", openTkApp);
   document.getElementById("btn-label-prev")?.addEventListener("click", () => stepLabelImage(-1));
   document.getElementById("btn-label-next")?.addEventListener("click", () => stepLabelImage(1));
+  document.getElementById("btn-label-last-unlabeled")?.addEventListener("click", jumpToLastUnlabeledImage);
   document.getElementById("btn-classes-save")?.addEventListener("click", saveClassesFile);
   document.getElementById("btn-label-load")?.addEventListener("click", loadSelectedLabelText);
   document.getElementById("btn-label-save")?.addEventListener("click", saveSelectedLabelText);
@@ -1665,6 +2342,8 @@ window.addEventListener("pywebviewready", async () => {
     renderLabelCanvas();
   });
   document.getElementById("btn-label-box-save")?.addEventListener("click", saveCanvasBoxes);
+  document.getElementById("btn-autolabel")?.addEventListener("click", autoLabelCurrent);
+  document.getElementById("btn-autolabel-all")?.addEventListener("click", autoLabelAllPending);
   document.getElementById("label-class-id")?.addEventListener("change", (ev) => {
     labelCanvasSelectedClass = Math.max(0, Number(ev?.target?.value || 0) || 0);
     if (labelCanvasSelectedBox >= 0 && labelCanvasSelectedBox < labelCanvasBoxes.length) {
@@ -1689,8 +2368,17 @@ window.addEventListener("pywebviewready", async () => {
   document.getElementById("btn-viz-refresh-procs")?.addEventListener("click", refreshVizProcessList);
   document.getElementById("btn-viz-refresh-preview")?.addEventListener("click", refreshVizLiveFrame);
   document.getElementById("btn-viz-live")?.addEventListener("click", () => setVizLive(!vizLiveEnabled));
-  document.getElementById("viz-fps")?.addEventListener("input", () => { void pushVizRuntimeParams(); });
+  document.getElementById("viz-fps")?.addEventListener("input", () => {
+    void pushVizRuntimeParams();
+    if (vizLiveEnabled) setVizLive(true);
+  });
   document.getElementById("viz-conf")?.addEventListener("input", () => { void pushVizRuntimeParams(); });
+
+  document.getElementById("btn-bot-toggle")?.addEventListener("click", botToggle);
+  document.getElementById("btn-bot-refresh-procs")?.addEventListener("click", refreshBotProcessList);
+
+  document.getElementById("btn-fish-toggle")?.addEventListener("click", fishToggle);
+  document.getElementById("btn-fish-refresh-procs")?.addEventListener("click", refreshFishProcessList);
 
   document.getElementById("btn-settings-refresh")?.addEventListener("click", refreshSnapshot);
   document.getElementById("btn-open-project")?.addEventListener("click", () => openFolder("project"));
@@ -1785,17 +2473,7 @@ window.addEventListener("pywebviewready", async () => {
 
   await refreshProcessList();
   await refreshVizProcessList();
-  try {
-    const mdl = await window.pywebview.api.get_latest_best_model();
-    if (mdl?.ok && mdl?.path) {
-      const input = document.getElementById("viz-model");
-      if (input && !String(input.value || "").trim()) {
-        input.value = String(mdl.path);
-      }
-    }
-  } catch (_err) {
-    // Non-fatal.
-  }
+  await refreshVizLatestModel(true);
   await refreshLabelingOverview();
   await refreshSnapshot();
   await pollCapture();

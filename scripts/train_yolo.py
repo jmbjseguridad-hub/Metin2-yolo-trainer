@@ -11,7 +11,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Entrena YOLO para vetas minerales")
     default_workers = 0 if os.name == "nt" else 8
     parser.add_argument("--root", default=".", help="Raíz del proyecto")
-    parser.add_argument("--model", default="yolo26n.pt", help="Modelo base YOLO")
+    parser.add_argument("--model", default="yolo11m.pt", help="Modelo base YOLO")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--imgsz", type=int, default=960)
     parser.add_argument("--batch", type=int, default=32)
@@ -19,6 +19,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="auto", help="auto|0|1|cpu (auto elige la GPU CUDA con más VRAM)")
     parser.add_argument("--project", default="runs")
     parser.add_argument("--name", default="metin2_veta_mineral")
+    parser.add_argument("--cls", type=float, default=1.5, help="Peso del loss de clasificacion (default YOLO: 0.5, subimos para mejor distincion)")
+    parser.add_argument("--close-mosaic", type=int, default=20, help="Desactivar mosaic en las ultimas N epochs (ayuda clasificacion)")
+    parser.add_argument("--cos-lr", action="store_true", default=True, help="Cosine learning rate schedule")
+    parser.add_argument("--label-smoothing", type=float, default=0.1, help="Label smoothing para reducir sobreconfianza")
+    parser.add_argument("--mixup", type=float, default=0.15, help="Probabilidad de mixup augmentation")
+    parser.add_argument("--copy-paste", type=float, default=0.1, help="Probabilidad de copy-paste augmentation")
+    parser.add_argument("--dropout", type=float, default=0.1, help="Dropout para evitar overfitting con pocos datos")
     return parser.parse_args()
 
 
@@ -113,6 +120,13 @@ def main() -> None:
             project=str(root / args.project),
             name=args.name,
             pretrained=True,
+            cls=args.cls,
+            close_mosaic=args.close_mosaic,
+            cos_lr=args.cos_lr,
+            label_smoothing=args.label_smoothing,
+            mixup=args.mixup,
+            copy_paste=args.copy_paste,
+            dropout=args.dropout,
         )
 
     model = YOLO(args.model)

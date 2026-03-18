@@ -2,9 +2,6 @@ path: C:/Users/sephi/Documents/autopick/metin2_yolo
 train: data/images/train
 val: data/images/val
 names:
-  0: player
-  1: player_over_selected
-  2: player_focus_selected
-  3: mob
-  4: mob_over_selected
-  5: mob_focus_selected
+  0: catch_1
+  1: catch_2
+  2: catch_3
